@@ -1,6 +1,6 @@
 # Privox 🎙️
 
-![App version](https://img.shields.io/badge/app-v1.4-blue)
+![App version](https://img.shields.io/badge/app-v1.5-blue)
 [![Python Version](https://img.shields.io/badge/python-3.10--3.12-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Noncommercial-green.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue?logo=windows)
@@ -28,7 +28,7 @@ A powerful, private, and fully local voice input assistant for Windows. Privox c
 
 ### 1. Installation
 
-1. Download **Privox.exe** from our [Releases](https://github.com/markyip/Privox/releases) page. The latest stable release is **v1.4** (2026-06-17); see [RELEASE_NOTES.md](RELEASE_NOTES.md) for full changes.
+1. Download **Privox.exe** from our [Releases](https://github.com/markyip/Privox/releases) page. The latest stable release is **v1.5** (2026-07-03); see [RELEASE_NOTES.md](RELEASE_NOTES.md) for full changes.
 2. Run the program and follow the simple on-screen instructions.
 3. On your first run, Privox will take a few minutes to set up its "AI Brains"—then you're ready to go!
 
@@ -84,7 +84,7 @@ You don't need to be a computer expert to customize Privox. Just right-click the
 - **Default speech model**: First-time setup downloads **Qwen-ASR v3 0.6B** (see `config.json`). **Distil-Whisper Large v3 (English)** and **Whisper Turbo Cantonese (CT2)** use faster-whisper (CT2) for lower VRAM and faster idle wake. **Qwen-ASR v3 1.7B** is optional for higher multilingual quality.
 - **Multilingual accuracy varies**: Voice-to-text is **Qwen3-ASR** or **faster-whisper (Distil / Cantonese turbo)** depending on Settings. See the speech-model note under [How to Use](#2-how-to-use).
 - **Accent variations may affect transcription accuracy**: The voice-to-text engine can be sensitive to strong or regional accents, which is an inherent limitation of the underlying ASR technology. If transcription quality seems off, try switching to a different ASR model in **Settings** (e.g., the Multilingual model may handle diverse accents better).
-- **Occasional LLM hallucination**: Although multiple safeguards are in place, the refiner model may occasionally add, rephrase, or embellish words beyond the original transcript. The refiner is asked to return text inside `<refined>` tags; if a model ignores that format, Privox falls back to heuristics and may return the raw transcription when the reply looks like a prompt echo. If you notice output that doesn't match what you said, please report it.
+- **Occasional LLM hallucination**: Although multiple safeguards are in place, the refiner model may occasionally add, rephrase, or embellish words beyond the original transcript. The refiner's reply is constrained to the `<refined>` output structure (assistant-turn prefill + stop token); if generation degenerates or merely echoes the transcript when edits were clearly needed, Privox retries once and otherwise falls back to the raw transcription. If you notice output that doesn't match what you said, please report it.
 - **Mixed-language in one utterance**: ASR quality still varies when you code-mix (e.g. English technical terms inside Chinese). The refiner is instructed to **preserve** Latin + CJK in the same sentence rather than translating everything to one language; if you see unwanted rewriting, try another ASR model or report an issue with a short example.
 
 ## 🛠️ Install troubleshooting (Pixi / `pixi.lock` v7)
@@ -124,7 +124,7 @@ Every piece of feedback helps shape Privox into a better tool. Thank you for you
 
 For power users who want to go beyond the Settings UI, Privox can be customized by editing the configuration files directly.
 
-The **packaged app version** string is `APP_VERSION` in `src/bootstrap.py` (currently **1.4**); it should match `version_info.txt` and `assets/privox.manifest` when you cut a release build.
+The **packaged app version** string is `APP_VERSION` in `src/bootstrap.py` (currently **1.5**); it should match `version_info.txt` and `assets/privox.manifest` when you cut a release build.
 
 ### Near-Zero Idle VRAM (Worker-Process Isolation)
 

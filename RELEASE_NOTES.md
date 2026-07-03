@@ -1,5 +1,28 @@
 # Privox Release Notes
 
+## v1.5 (Refiner Quality & Latency Optimization)
+
+**Release date:** 2026-07-03
+
+This release introduces significant optimizations to the AI refiner engine, dramatically improving prompt-caching efficiency, transcription latency, multilingual formatting, and formatting correctness. We have also added a regression evaluation harness to systematically track quality across runs.
+
+### ⚡ Refiner Performance & Latency Optimizations
+- **Static-Prefix KV Cache Reuse**: Re-ordered prompt blocks by stability so llama.cpp's automatic longest-common-prefix KV cache is reused on consecutive dictations. This reduces consecutive dictation refinement latency significantly (p95 latency dropped from ~1.9s to under 0.45s).
+- **Prefill & Stop-Token Restructure**: Restructured the chat template to prefill the assistant turn with `<refined>` and stop generation immediately at `</refined>`. This guarantees the LLM's output matches the expected tag structure and eliminates prompt echo by design, allowing us to retire ~150 lines of complex extraction heuristics.
+
+### 🛠️ Deterministic Offloading & Language Support
+- **Deterministic Hesitation Filler Strip**: Extended hesitation filler stripping to Japanese (あのー, えーと etc.), French (euh/heu), German (ähm/äh/mhm), Spanish (leading eh), Korean (leading 어/음), and Chinese (leading 呃/嗯). Ambiguous fillers are stripped utterance-initially, while unambiguous fillers are stripped anywhere.
+- **CJK Inverse Text Normalization (ITN)**: Added deterministic conversion of spoken numbers and basic math terms into digits and symbols for Chinese, Japanese, and Korean. (e.g., Chinese spoken math `三加五等於八` becomes `3 + 5 = 8`, Japanese relative time `三時` becomes `3時`, Korean native numerals before hour counter `세 시` become `3시`).
+- **Language-Switch & Repetition Safeguards**: Added a Japanese language-switch guard to prevent the LLM from rewriting Japanese input into Chinese characters when kana is present. Enhanced character-level repetition guards and added automatic retry on empty or degenerate outputs.
+
+### 🐛 Bug Fixes & Stability
+- **Fixed Startup Launch Failure**: Restored the module-level import logic in `src/voice_input.py` by relocating the psutil Windows background anti-throttling block, fixing a syntax/compilation error that broke launch from source.
+- **Fixed Gemma 4 E4B IT Degeneracy**: Resolved a critical issue where `n_batch=256` caused the llama.cpp engine to generate endless `<unused24>` tokens with Gemma 4 GGUFs, which previously triggered a silent fallback to raw transcripts. Capped `n_batch` to 512 (or 128 on lower-VRAM cards).
+- **Fixed Japanese Translation Corruption**: Prevented `zhconv` from converting Japanese Kanji ideographs during Chinese output script normalization.
+- **Regression Evaluation Harness**: Added `scripts/eval_refiner.py` and `scripts/eval_cases.json` to allow developers to run `pixi run eval-refiner` to verify refiner performance against 25 real-world multi-lingual cases.
+
+---
+
 ## v1.4 (Prompt, Filler Control & Diagnostics Update)
 
 **Release date:** 2026-06-17

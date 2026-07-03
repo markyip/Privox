@@ -75,6 +75,10 @@ wheel-llama-cuda = "python scripts/install_llama_cuda.py --wheel"
 
 benchmark-ct2-asr = "python scripts/benchmark_ct2_asr.py"
 
+# Refiner regression eval (quality + latency) over scripts/eval_cases.json; results in eval_results/.
+
+eval-refiner = { cmd = "python scripts/eval_refiner.py", env = { PYTHONNOUSERSITE = "1" } }
+
 # faster-whisper still pulls CPU `onnxruntime`; run this with Privox closed so only GPU wheel remains (see scripts/repair_onnx_gpu.py).
 
 repair-onnx-gpu = "python scripts/repair_onnx_gpu.py"

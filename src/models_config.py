@@ -478,28 +478,35 @@ Output: <refined>Use Western Arabic digits (0–9) for every numeric value, + �
 }
 
 
-def get_system_formatter(language=None, persona_mission=None, tone=None):
-    """Generates a system prompt with a language-relevant few-shot example."""
+# Common structural example (static: part of the cacheable prompt prefix).
+_STRUCT_EXAMPLE = {
+    "transcript": "our grocery list is apples and then some milk and also we need eggs and bread",
+    "output": "Our grocery list is:\n- Apples\n- Milk\n- Eggs\n- Bread",
+}
+
+
+def build_refiner_system_prompt(language=None, settings_block=None, tone=None):
+    """System prompt ordered by stability so llama.cpp's automatic longest-common-prefix
+    KV reuse skips re-evaluating unchanged tokens on consecutive dictations:
+
+      1. static header + CRITICAL_RULES + generic example (identical every request)
+      2. settings-dependent block (persona/tone/user instructions — stable per Settings)
+      3. per-language few-shots (stable across same-language dictations)
+
+    Per-request directives (script preference, code-mix, Cantonese detection) must go in
+    the USER turn, not here — see GrammarChecker.get_request_directives().
+    """
     lang_key = language if language in LANGUAGE_EXAMPLES else "en"
     ex = LANGUAGE_EXAMPLES[lang_key]
-    
-    # Mission override for Persona/Tone enforcement
-    mission_greeting = f"Your specific mission is: {persona_mission}" if persona_mission else "Your job is to process the user's transcript according to the Core Directive."
-    
-    # Logic to avoid contradiction: If the mission is to summarize/be concise, relax the "no-summarize" rule.
-    is_summary_mission = any(w in (persona_mission or "").lower() for w in ["summarize", "concise", "distill", "axiom"])
-    
+
+    sb = (settings_block or "").strip()
+    # Avoid contradiction: if the mission is to summarize/be concise, relax the "no-summarize" rule.
+    is_summary_mission = any(w in sb.lower() for w in ["summarize", "concise", "distill", "axiom"])
     summarization_rule = (
         "Do NOT summarize, shorten, skip paragraphs, or omit sentences — keep the same substance and coverage as the input."
         if not is_summary_mission else
         "Be concise and remove exploratory fluff, but ensure the core technical substance is preserved."
     )
-    
-    # Common structural example
-    struct_ex = {
-        "transcript": "our grocery list is apples and then some milk and also we need eggs and bread",
-        "output": "Our grocery list is:\n- Apples\n- Milk\n- Eggs\n- Bread"
-    }
 
     _num_keys = frozenset(k for k in _NUMBERS_FEW_SHOT_BY_LANG if k != "_default")
     if language in _num_keys:
@@ -512,50 +519,35 @@ def get_system_formatter(language=None, persona_mission=None, tone=None):
 
     tone_ex = TONE_EXAMPLES.get(tone, "") if tone else ""
 
-    formatter = f"""
-You are a precise text-processing API. {mission_greeting}
+    # Section 1: static prefix (byte-identical for every request).
+    prompt = f"""
+You are a precise text-processing API. Refine the user's ASR transcript according to the CRITICAL RULES below and the directives in the user message.
 You MUST wrap your final processed text perfectly inside <refined> and </refined> XML tags. Do NOT output anything outside of these tags.
-{summarization_rule}
 
 {CRITICAL_RULES}
 
 <example_1>
+[Transcript]: {_STRUCT_EXAMPLE['transcript']}
+Output: <refined>{_STRUCT_EXAMPLE['output']}</refined>
+</example_1>
+"""
+    # Section 2: per-language few-shots (stable across same-language dictations).
+    prompt += f"""
+<example_2>
 [Transcript]: {ex['transcript']}
 Output: <refined>{ex['output']}</refined>
-</example_1>
+</example_2>{numbers_ex}"""
 
-<example_2>
-[Transcript]: {struct_ex['transcript']}
-Output: <refined>{struct_ex['output']}</refined>
-</example_2>{numbers_ex}{tone_ex}"""
-    return formatter
-
-
-def get_system_formatter_for_transcript(language=None, transcript_char_len=0, persona_mission=None, tone=None):
-    """Shorter system prompt for long transcripts so prompt+text fits n_ctx; forbids summarization unless mission asks."""
-    if transcript_char_len <= 300:
-        return get_system_formatter(language=language, persona_mission=persona_mission, tone=tone)
-    
-    mission_greeting = f"Your specific mission is: {persona_mission}" if persona_mission else "Refine the user's transcript per the Core Directive."
-    
-    # Logic to avoid contradiction: If the mission is to summarize/be concise, relax the "no-summarize" rule.
-    is_summary_mission = any(w in (persona_mission or "").lower() for w in ["summarize", "concise", "distill", "axiom"])
-    
-    summarization_rule = (
-        "Do NOT summarize, shorten, skip paragraphs, or omit sentences — keep the same substance and coverage as the input."
-        if not is_summary_mission else
-        "Be concise and remove exploratory fluff, but ensure the core technical substance is preserved."
-    )
-
-    tone_ex = TONE_EXAMPLES.get(tone, "") if tone else ""
-
-    return f"""
-You are a precise text-processing API. {mission_greeting}
-You MUST put the COMPLETE refined transcript inside one pair of <refined> and </refined> tags.
-{summarization_rule}
-
-{CRITICAL_RULES}
-{tone_ex}"""
+    # Section 3: settings-dependent (stable until the user changes Settings).
+    # Persona/tone overrides must come LAST in the system prompt so they win
+    # attention conflicts — placing them mid-prompt measurably weakens tone
+    # adherence (eval: en_tone_professional/en_code_expert_jargon echo the input).
+    prompt += f"\n{summarization_rule}\n"
+    if sb:
+        prompt += f"\n{sb}\n"
+    if tone_ex:
+        prompt += tone_ex
+    return prompt
 
 # --- ISO Language Map (For Prompt Highlighting) ---
 ISO_LANGUAGE_MAP = {

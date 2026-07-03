@@ -18,17 +18,6 @@ site.ENABLE_USER_SITE = False
 def _sanitize_user_site_paths():
     """Remove user-level site-packages from sys.path to avoid package shadowing."""
     sanitized = []
-    
-# --- Prevent Windows Background Throttling ---
-try:
-    if sys.platform == "win32":
-        import psutil
-        p = psutil.Process(os.getpid())
-        # Set to HIGH_PRIORITY_CLASS to prevent Windows 11 Efficiency Mode / EcoQoS throttling
-        # on background processes (since pythonw has no visible console window).
-        p.nice(psutil.HIGH_PRIORITY_CLASS)
-except Exception:
-    pass
     removed = []
     # Identify the pixi environment root to avoid removing it
     pixi_root = os.environ.get("CONDA_PREFIX", ".pixi").replace("\\", "/").lower()
@@ -56,6 +45,17 @@ except Exception:
 
 
 _removed_user_site_paths = _sanitize_user_site_paths()
+
+# --- Prevent Windows Background Throttling ---
+try:
+    if sys.platform == "win32":
+        import psutil
+        p = psutil.Process(os.getpid())
+        # Set to HIGH_PRIORITY_CLASS to prevent Windows 11 Efficiency Mode / EcoQoS throttling
+        # on background processes (since pythonw has no visible console window).
+        p.nice(psutil.HIGH_PRIORITY_CLASS)
+except Exception:
+    pass
 
 
 def _privox_install_root() -> str:
@@ -443,6 +443,10 @@ def _apply_chinese_output_script(text: str | None, use_simplified: bool) -> str:
         return text or ""
     if not _contains_cjk_char(text):
         return text
+    # Japanese text uses CJK ideographs too, but Japanese kanji must NOT be converted
+    # (zhconv turns 会議 into 會議, corrupting Japanese). Kana is the Japanese marker.
+    if re.search(r"[぀-ヿ]", text):
+        return text
     try:
         import zhconv
     except ImportError:
@@ -539,12 +543,26 @@ _SPOKEN_FILLER_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# Multilingual hesitation fillers, deterministic strip (rule 12 offload). Conservative:
+# words that are unambiguous fillers strip anywhere; ambiguous ones only utterance-initial.
+_FILLER_RES: list[re.Pattern] = [
+    _SPOKEN_FILLER_RE,                                                  # en (anywhere)
+    re.compile(r'\b(euh|heu)\b[,\s\-]*', re.IGNORECASE),                # fr (anywhere)
+    re.compile(r'\b(ähm|äh|mhm)\b[,\s\-]*', re.IGNORECASE),             # de (anywhere)
+    re.compile(r'^\s*(eh)\b[,\s]*', re.IGNORECASE),                     # es (initial only; 'eh' is semantic elsewhere)
+    re.compile(r'(あのー+|あのう|えーと|えっと|ええと|えーっと|うーんと|えー+|あー+)[、,\s]*'),  # ja (anywhere)
+    re.compile(r'^\s*(어|음)\s+'),                                       # ko (initial only; both are real words elsewhere)
+    re.compile(r'^\s*(呃|嗯)[，,\s]*'),                                  # zh/yue (initial only)
+]
+
 
 def _remove_spoken_fillers(text: str) -> str:
-    """Hardcoded strip of common English hesitation fillers (um, uh, ah, er, hmm, erm)."""
+    """Deterministic strip of hesitation fillers across supported languages (rule 12)."""
     if not text:
         return text
-    t = _SPOKEN_FILLER_RE.sub('', text)
+    t = text
+    for pat in _FILLER_RES:
+        t = pat.sub('', t)
     t = re.sub(r',\s*,', ',', t)
     t = re.sub(r'^\s*,\s*', '', t)
     t = re.sub(r'\s*,\s*$', '', t)
@@ -553,6 +571,113 @@ def _remove_spoken_fillers(text: str) -> str:
     if t and t[0].islower():
         t = t[0].upper() + t[1:]
     return t
+
+
+# --- CJK spoken numbers / math → digits (rules 6, 10, 11 offload) ---
+_ZH_DIGIT_VALUES = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "兩": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_ZH_SMALL_UNITS = {"十": 10, "百": 100, "千": 1000}
+_ZH_NUM_CHARS = "零〇一二兩两三四五六七八九十百千"
+_ZH_NUM_RE = rf"[{_ZH_NUM_CHARS}]+"
+
+
+def _parse_zh_small_number(s: str) -> int | None:
+    """Parse a Chinese numeral below 10,000 (三 / 十五 / 四十二 / 一千五百 / 一百零五 / 一千五)."""
+    if not s:
+        return None
+    total, current = 0, 0
+    last_unit = 0
+    zero_marker = False  # 零 skips to the ones place (一百零五 = 105)
+    for ch in s:
+        if ch in _ZH_DIGIT_VALUES:
+            v = _ZH_DIGIT_VALUES[ch]
+            if v == 0:
+                zero_marker = True
+                continue
+            if current:
+                return None  # two digits in a row (e.g. 三五) — not a positional numeral
+            current = v
+        elif ch in _ZH_SMALL_UNITS:
+            unit = _ZH_SMALL_UNITS[ch]
+            total += (current if current else 1) * unit
+            current = 0
+            last_unit = unit
+            zero_marker = False
+        else:
+            return None
+    if current:
+        # Trailing digit shorthand after 百/千 means the next lower unit (一千五 = 1500),
+        # unless 零 forced the ones place (一百零五 = 105).
+        if last_unit >= 100 and not zero_marker:
+            total += current * (last_unit // 10)
+        else:
+            total += current
+    return total
+
+
+_ZH_MATH_OPS = {"加": "+", "減": "−", "减": "−", "乘": "×", "除": "÷"}
+_ZH_MATH_RE = re.compile(
+    rf"(?P<a>{_ZH_NUM_RE})\s*(?P<op>加|減|减|乘|除)\s*(?P<b>{_ZH_NUM_RE})"
+    rf"(?:\s*(?:等於|等于|係|系|是|得|就係)\s*(?P<c>{_ZH_NUM_RE}))?"
+)
+# Large quantities: digit-led numeral + 萬/万/億/亿 (e.g. 一千五百萬 → 1,500萬).
+# Requires a leading digit numeral so idioms like 千萬唔好 are not converted.
+_ZH_BIG_NUM_RE = re.compile(rf"(?P<n>[一二兩两三四五六七八九][{_ZH_NUM_CHARS}]*)(?P<u>[萬万億亿])")
+# Japanese kanji numeral before a counter (三時 → 3時).
+_JA_COUNTER_RE = re.compile(rf"(?P<n>[一二三四五六七八九十百千]+)(?P<u>[時分秒人個回年月日])")
+_KO_NATIVE_NUMS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
+_KO_HOUR_RE = re.compile(r"(?P<n>한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*시")
+
+
+def _convert_cjk_spoken_numbers(text: str) -> str:
+    """Deterministic ITN for CJK: spoken math → symbols, large 萬/億 quantities and
+    counter-bound numerals → digits. Conservative: only converts when the numeral
+    parses cleanly; leaves everything else untouched."""
+    if not text or not _contains_cjk_char(text):
+        return text
+
+    def _math_repl(m: re.Match) -> str:
+        a = _parse_zh_small_number(m.group("a"))
+        b = _parse_zh_small_number(m.group("b"))
+        if a is None or b is None:
+            return m.group(0)
+        out = f"{a} {_ZH_MATH_OPS[m.group('op')]} {b}"
+        if m.group("c"):
+            c = _parse_zh_small_number(m.group("c"))
+            if c is None:
+                return m.group(0)
+            out += f" = {c}"
+        return out
+
+    t = _ZH_MATH_RE.sub(_math_repl, text)
+
+    def _big_repl(m: re.Match) -> str:
+        n = _parse_zh_small_number(m.group("n"))
+        if n is None:
+            return m.group(0)
+        return f"{n:,}{m.group('u')}"
+
+    t = _ZH_BIG_NUM_RE.sub(_big_repl, t)
+
+    # Japanese counters only when kana is present (avoid touching Chinese prose).
+    if re.search(r"[぀-ヿ]", t):
+        def _ja_repl(m: re.Match) -> str:
+            n = _parse_zh_small_number(m.group("n"))
+            if n is None:
+                return m.group(0)
+            return f"{n}{m.group('u')}"
+        t = _JA_COUNTER_RE.sub(_ja_repl, t)
+
+    return t
+
+
+def _convert_ko_spoken_numbers(text: str) -> str:
+    """Korean native numerals before 시 (hour counter): 세 시 → 3시."""
+    if not text or not re.search(r"[가-힣]", text):
+        return text
+    return _KO_HOUR_RE.sub(lambda m: f"{_KO_NATIVE_NUMS[m.group('n')]}시", text)
 
 
 def _strip_asr_spoken_fillers(text: str) -> str:
@@ -568,11 +693,13 @@ def _strip_asr_spoken_fillers(text: str) -> str:
 
 
 def _finalize_refiner_text(text: str | None, use_simplified_zh: bool) -> str:
-    """Spoken English number lists → digits, then Chinese script normalization."""
+    """Deterministic post-pass: fillers, spoken numbers/math → digits, Chinese script."""
     if text is None:
         return ""
     cleaned = _remove_spoken_fillers(str(text))
     t = _convert_english_spoken_digit_lists(cleaned)
+    t = _convert_cjk_spoken_numbers(t)
+    t = _convert_ko_spoken_numbers(t)
     return _apply_chinese_output_script(t, use_simplified_zh)
 
 
@@ -1227,10 +1354,14 @@ class GrammarChecker:
                             verbose=use_verbose,
                             n_threads=min(4, os.cpu_count() // 2) if os.cpu_count() else 4,
                         )
-                        # Gemma: llama.cpp chat path tokenizes with BOS (see llama_chat_format); raw
-                        # self.model(prompt) does not — causes <unused*> degeneracy on Gemma 4 GGUF.
-                        if (self.profile.get("prompt_type") or "").lower() == "gemma":
-                            _llama_kw["chat_format"] = "gemma"
+                        # NOTE: prompt-lookup speculative decoding (LlamaPromptLookupDecoding as
+                        # draft_model) was evaluated and rejected on this stack (llama-cpp-python
+                        # 0.3.20 + Gemma 4): passing a draft model forces logits_all, whose scores
+                        # buffer is (n_ctx, n_vocab) float32 — +4.4 GiB RSS at n_ctx=8192 with the
+                        # 262k vocab — and without logits_all=True the eval path crashes with a
+                        # broadcast error. Measured end-to-end latency showed no improvement.
+                        if (os.environ.get("PRIVOX_REFINER_SWA_FULL") or "").strip().lower() in ("1", "true", "on"):
+                            _llama_kw["swa_full"] = True
                         return Llama(**_llama_kw)
                     except (AssertionError, RuntimeError, ValueError) as e:
                         last_init_error_text = str(e)
@@ -1255,10 +1386,13 @@ class GrammarChecker:
                 is_gpu = cuda_is_available()
                 turboquant = bool(self.profile.get("turboquant", False))
     
-                # TurboQuant profile lowers context/batch defaults to reduce VRAM pressure.
+                # TurboQuant profile lowers context defaults to reduce VRAM pressure.
                 default_n_ctx = 3072 if turboquant else 4096
                 n_ctx = int(self.profile.get("n_ctx", default_n_ctx))
-                n_batch = 256 if turboquant else 512
+                # n_batch=256 is a poison value for Gemma 4 UD GGUFs on llama-cpp-python 0.3.20:
+                # prompt chunks of exactly 256 tokens degrade the distribution into endless
+                # <unused24> spam (128/512/1024 are all fine). Keep n_batch off 256 at all times.
+                n_batch = 512
     
                 gpu_mem_gb = cuda_device_total_memory_gib(0) if is_gpu else 0.0
     
@@ -1382,14 +1516,39 @@ class GrammarChecker:
                  show_modern_error("Privox Model Error", f"Error loading Grammar Model (Llama): {e}", f"Traceback:\n{err_trace[:500]}")
             return False
 
-    def get_effective_prompt(self, language=None, language_prob=0.0, transcript=None):
-        """Constructs a composite prompt with hidden overrides.
-        Layer 1: Core Safety/Format (Hidden)
-        Layer 2: User Instructions (Visible in GUI)
-        Layer 3: Late-Binding Overrides (Hidden, conditional)
-        """
+    def get_settings_prompt(self):
+        """Settings-dependent prompt block (dictionary, user instructions, persona/tone
+        overrides). Stable until the user changes Settings, so it lives early in the
+        system prompt where llama.cpp's prefix cache can reuse it across dictations."""
+        parts: list[str] = []
+
+        dict_str = ", ".join(self.custom_dictionary)
+        if dict_str:
+            parts.append(f"Specific Jargon/Hints: {dict_str}")
+
         key = f"{self.character}|{self.tone}"
         user_text = self.custom_prompts.get(key, "").strip()
+        if user_text:
+            parts.append(f"### ADDITIONAL USER INSTRUCTIONS ###\n{user_text}")
+
+        overrides = ""
+        if self.character != "Custom":
+            lens = models_config.CHARACTER_LENSES.get(self.character, "")
+            if lens:
+                overrides += f"\n[STRICT IDENTITY OVERRIDE]: {lens}"
+        if self.tone != "Custom":
+            overlay = models_config.TONE_OVERLAYS.get(self.tone, "")
+            if overlay:
+                overrides += f"\n[STRICT STYLE OVERRIDE]: {overlay}"
+        if overrides:
+            parts.append(f"### SYSTEM OVERRIDES (HIGHEST PRIORITY) ###{overrides}")
+
+        return "\n\n".join(parts)
+
+    def get_request_directives(self, language=None, language_prob=0.0, transcript=None):
+        """Per-request directives (language hints, script preference, code-mix and
+        Cantonese detection). These change per dictation, so they go in the USER turn —
+        keeping the system prompt byte-stable for KV prefix reuse."""
         sample = (transcript or "").strip()
         _inf_lang, _inf_prob = _infer_language_from_transcript(sample) if sample else (None, 0.0)
         _mixed_cjk_lat = _transcript_mixes_cjk_and_latin(sample) if sample else False
@@ -1504,40 +1663,10 @@ class GrammarChecker:
                     "Fix only clear dictation/ASR errors and punctuation; keep the spoken Cantonese voice."
                 )
 
-        # NEW: Inject direct formatting instruction right to the core directive layer
+        # Direct formatting instruction stays with the request directives.
         directive += "\nCRITICAL FORMATTING: Whenever the user dictates a list, sequence of items, or steps, you MUST format your output as a clear bulleted or numbered list. Add paragraphs where logical."
 
-        prompt = f"{directive}\n\n{models_config.CRITICAL_RULES}"
-        
-        dict_str = ", ".join(self.custom_dictionary)
-        if dict_str:
-            prompt += f"Specific Jargon/Hints: {dict_str}\n"
-
-        # [DISABLED] Contextual memory — currently interferes with output quality
-        # if self.context_buffer:
-        #     prompt += f"\n[Previous Context (For Continuity Only - Do NOT transcribe this again)]:\n{self.context_buffer}\n"
-
-        # Layer 2: User-Edited Instructions
-        if user_text:
-            prompt += f"\n### ADDITIONAL USER INSTRUCTIONS ###\n{user_text}\n"
-
-        # Layer 3: Late-Binding Overrides (Ensures Dropdown Priority)
-        # We append these LAST so they win any conflicts in the LLM's attention.
-        overrides = ""
-        if self.character != "Custom":
-            lens = models_config.CHARACTER_LENSES.get(self.character, "")
-            if lens:
-                overrides += f"\n[STRICT IDENTITY OVERRIDE]: {lens}"
-        
-        if self.tone != "Custom":
-            overlay = models_config.TONE_OVERLAYS.get(self.tone, "")
-            if overlay:
-                overrides += f"\n[STRICT STYLE OVERRIDE]: {overlay}"
-        
-        if overrides:
-            prompt += f"\n### SYSTEM OVERRIDES (HIGHEST PRIORITY) ###{overrides}\n"
-
-        return prompt
+        return directive
 
     @staticmethod
     def _is_gemma_unused_degeneracy(text: str) -> bool:
@@ -1552,118 +1681,73 @@ class GrammarChecker:
             return True
         return len(head) >= 300 and (n * 11) > len(head) * 0.25
 
-    def _run_gemma_chat_completion(self, user_content: str, max_tokens: int, temperature: float = 0.0) -> tuple[str, bool]:
-        """
-        Gemma refiner via create_chat_completion so llama_cpp applies the same BOS/special
-        tokenization as format_gemma (raw self.model(str) skips that and can emit <unused*> spam).
-        """
-        extra_stop = ["</refined>", "<end_of_turn>", "<end_of_turn>\n", "</start_of_turn>", "</start_of_turn>\n"]
-        parts: list[str] = []
-        try:
-            stream = self.model.create_chat_completion(
-                messages=[{"role": "user", "content": user_content}],
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=1.0,
-                repeat_penalty=1.1,
-                seed=42,
-                stop=extra_stop,
-                stream=True,
-            )
-        except Exception as e:
-            log_print(f"Gemma create_chat_completion failed: {e}")
-            return "", True
-
-        import time
-        start_t = time.time()
-        input_len = len(user_content)
-        acc = ""  # Initialize before loop so time guard on first iteration doesn't NameError
-        
-        for chunk in stream:
-            # 1. Time Guard: Stop if generation takes too long (>15s for short bursts)
-            if time.time() - start_t > 15.0 and len(acc) > input_len:
-                log_transcription(" Gemma: Time guard triggered (>15s). Aborting.")
-                break
-
-            ch0 = chunk["choices"][0]
-            delta = ch0.get("delta") or {}
-            piece = delta.get("content") or ""
-            if piece:
-                parts.append(piece)
-            acc = "".join(parts)
-            
-            # 2. Length Guard: Stop if output is suspiciously long (hallucination)
-            if len(acc) > max(400, input_len * 4):
-                log_transcription(" Gemma: Length guard triggered (potential hallucination).")
-                break
-
-            if "</refined>" in acc:
-                break
-            if self._is_gemma_unused_degeneracy(acc):
-                log_transcription(" Gemma refiner: early-abort on <unused*> degeneracy.")
-                return "", True
-        text = "".join(parts).strip()
-        if text and self._is_gemma_unused_degeneracy(text):
-            return "", True
-        return text, False
-
-    def _run_gemma_raw_prompt_stream(
-        self, prompt: str, max_tokens: int, stop_tokens, temperature: float = 0.35
+    def _run_prefilled_completion(
+        self, prompt: str, max_tokens: int, stop_tokens, temperature: float = 0.3
     ) -> tuple[str, bool]:
-        """Last-resort raw prompt + stream (e.g. two-turn system/user); still may lack BOS."""
-        stop_list = list(stop_tokens) if isinstance(stop_tokens, (list, tuple)) else (
-            [stop_tokens] if stop_tokens else []
-        )
-        for s in ("</refined>", "<end_of_turn>", "<end_of_turn>\n", "</start_of_turn>", "</start_of_turn>\n"):
-            if s not in stop_list:
-                stop_list.append(s)
-        gen_kw: dict = dict(
-            max_tokens=max_tokens,
-            stop=stop_list,
-            echo=False,
-            temperature=temperature,
-            top_p=0.92,
-            repeat_penalty=1.28,
-            seed=43,
-        )
-        parts: list[str] = []
-        # stream= must not appear in gen_kw — same kw twice raises TypeError on Llama.__call__.
-        for out in self.model(prompt, stream=True, **gen_kw):
-            chunk = out["choices"][0]["text"]
-            parts.append(chunk)
-            acc = "".join(parts)
-            if "</refined>" in acc:
-                break
-            if self._is_gemma_unused_degeneracy(acc):
-                log_transcription(" Gemma raw fallback: early-abort on <unused*> degeneracy.")
-                return "", True
-        text = "".join(parts).strip()
-        if text and self._is_gemma_unused_degeneracy(text):
-            return "", True
-        return text, False
+        """Run a chat-template prompt whose assistant turn is prefilled with '<refined>'.
 
-    def _run_refiner_completion(
-        self, prompt: str, prompt_type: str, max_tokens: int, stop_tokens, temperature: float = 0.3
-    ) -> tuple[str, bool]:
-        """Non-Gemma chat templates only (Llama/Qwen/…). Returns (raw_text, always False)."""
+        The model starts INSIDE the output tag, so the returned text is the refined body
+        directly (no opening tag, no prompt echo possible before it) and generation halts
+        at '</refined>'. Tokenizes explicitly with add_bos + special so raw prompts get the
+        same BOS/special handling as the chat path (raw string prompts skip BOS on Gemma
+        and can emit <unused*> spam).
+        Returns (body_text, degenerate).
+        """
         stop_list = list(stop_tokens) if isinstance(stop_tokens, (list, tuple)) else (
             [stop_tokens] if stop_tokens else []
         )
         if "</refined>" not in stop_list:
             stop_list.append("</refined>")
 
+        try:
+            toks = self.model.tokenize(prompt.encode("utf-8"), add_bos=True, special=True)
+        except Exception as e:
+            log_print(f"Refiner tokenize failed: {e}")
+            return "", True
+
+        # Optional: force full prompt re-eval per call (disables llama.cpp's
+        # longest-common-prefix KV reuse). Diagnostic / safety toggle for SWA-cache
+        # rewind issues on Gemma iSWA models.
+        if (os.environ.get("PRIVOX_REFINER_RESET_CTX") or "").strip().lower() in ("1", "true", "on"):
+            try:
+                self.model.reset()
+            except Exception:
+                pass
+
         gen_kw: dict = dict(
             max_tokens=max_tokens,
             stop=stop_list,
             echo=False,
             temperature=temperature,
-            top_p=0.9,
+            top_p=1.0,
             repeat_penalty=1.1,
             seed=42,
         )
 
-        output = self.model(prompt, stream=False, **gen_kw)
-        text = (output["choices"][0]["text"] or "").strip()
+        parts: list[str] = []
+        start_t = time.time()
+        input_len = len(prompt)
+        try:
+            # stream= must not appear in gen_kw — same kw twice raises TypeError on Llama.__call__.
+            for out in self.model(toks, stream=True, **gen_kw):
+                piece = out["choices"][0]["text"] or ""
+                if piece:
+                    parts.append(piece)
+                acc = "".join(parts)
+                # Time guard: bail if generation stalls far beyond expectation.
+                if time.time() - start_t > 20.0 and len(acc) > input_len:
+                    log_transcription(" Refiner: time guard triggered (>20s). Aborting stream.")
+                    break
+                if self._is_gemma_unused_degeneracy(acc):
+                    log_transcription(" Refiner: early-abort on <unused*> degeneracy.")
+                    return "", True
+        except Exception as e:
+            log_print(f"Refiner completion failed: {e}")
+            return "", True
+
+        text = "".join(parts).strip()
+        if text and self._is_gemma_unused_degeneracy(text):
+            return "", True
         return text, False
 
     def correct(self, text, is_command=False, language=None, language_prob=0.0):
@@ -1677,7 +1761,21 @@ class GrammarChecker:
             if len(clean_text) < 8 and clean_text.lower() not in [d.lower() for d in self.custom_dictionary]:
                 log_transcription(f" [Short Input Skip] Input too short ({len(clean_text)} chars). Mirroring.")
                 return _finalize_refiner_text(text, self.use_simplified_chinese_output)
-    
+
+            # Deterministic pre-normalization (rules 6/10/11/12 offload): strip hesitation
+            # fillers and convert CJK spoken numbers/math BEFORE the LLM sees the text.
+            # Even if the model echoes its input, the echo is already clean.
+            if not is_command:
+                normalized = _remove_spoken_fillers(clean_text)
+                normalized = _convert_cjk_spoken_numbers(normalized)
+                normalized = _convert_ko_spoken_numbers(normalized)
+                if normalized and normalized != clean_text:
+                    log_transcription(
+                        f" [Pre-normalize] fillers/ITN applied ({len(clean_text)} -> {len(normalized)} chars)."
+                    )
+                    clean_text = normalized
+                    text = normalized
+
             lang_effective, prob_effective = language, language_prob
             if (not lang_effective or prob_effective <= 0.4) and clean_text:
                 inf_lang, inf_prob = _infer_language_from_transcript(clean_text)
@@ -1698,162 +1796,145 @@ class GrammarChecker:
                     )
                     user_content = text
                 else:
-                    # Use the new robust Wrapper Structure
-                    core_directive = self.get_effective_prompt(
+                    # Stability-ordered prompt: static rules + settings live in the system
+                    # prompt (KV prefix-cache reusable); per-request directives + transcript
+                    # live in the user turn.
+                    system_prompt = models_config.build_refiner_system_prompt(
+                        language=lang_effective,
+                        settings_block=self.get_settings_prompt(),
+                        tone=self.tone,
+                    )
+                    request_directives = self.get_request_directives(
                         language=lang_effective,
                         language_prob=prob_effective,
                         transcript=clean_text,
                     )
-                    # Dynamically select few-shot examples + INJECT PERSONA into System Prompt identity
-                    system_prompt = models_config.get_system_formatter_for_transcript(
-                        language=lang_effective, 
-                        transcript_char_len=len(clean_text),
-                        persona_mission=core_directive,
-                        tone=self.tone
-                    )
+                    # End with the same "Output: " cue the few-shot examples use — the
+                    # assistant prefill '<refined>' then continues the exact example
+                    # pattern "Output: <refined>…", which strongly biases refinement
+                    # over transcript echo.
                     user_content = (
+                        f"{request_directives}\n\n"
                         f"[Transcript]: {text}\n"
-                        "Do not repeat instructions or examples. Write only the opening tag <refined>, the refined transcript, and </refined>.\n"
                         "Output: "
                     )
-    
-                # Format based on model type
+
+                # Format based on model type. All chat templates end with the assistant turn
+                # prefilled with '<refined>' so the model starts inside the output tag —
+                # the completion is the refined body directly and stops at '</refined>'.
                 if prompt_type == "t5":
                     # CoEdit / T5 style
                     action = "Polish" if self.tone != "Natural" else "Fix grammar"
                     prompt = f"{action}: {text}"
                     stop_tokens = ["\n"]
                 elif prompt_type == "chatml":
-                    # Qwen / ChatML style format
-                    prompt = (
-                        f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
-                        f"<|im_start|>user\n{user_content}<|im_end|>\n"
-                        "<|im_start|>assistant\n"
-                    )
                     stop_tokens = ["<|im_end|>"]
                 elif prompt_type == "gemma":
-                    # Fold system into one user message for create_chat_completion(chat_format=gemma).
-                    combined_user = f"{system_prompt}\n\n{user_content}"
-                    prompt = ""
-                    stop_tokens = []
+                    stop_tokens = ["<end_of_turn>"]
                 else:
-                    # Llama 3 / Mistral style format
-                    prompt = (
-                        f"<|start_header_id|>system<|end_header_id|>\n\n{system_prompt}<|eot_id|>"
-                        f"<|start_header_id|>user<|end_header_id|>\n\n{user_content}<|eot_id|>"
-                        "<|start_header_id|>assistant<|end_header_id|>\n\n"
-                    )
                     stop_tokens = ["<|eot_id|>"]
-                
+
+                def _assemble_prompt(uc: str) -> str:
+                    if prompt_type == "chatml":
+                        # Qwen / ChatML style format
+                        return (
+                            f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+                            f"<|im_start|>user\n{uc}<|im_end|>\n"
+                            "<|im_start|>assistant\n<refined>"
+                        )
+                    if prompt_type == "gemma":
+                        # Gemma has no system role; fold system prompt into the user turn.
+                        return (
+                            f"<start_of_turn>user\n{system_prompt}\n\n{uc}<end_of_turn>\n"
+                            "<start_of_turn>model\n<refined>"
+                        )
+                    # Llama 3 / Mistral style format
+                    return (
+                        f"<|start_header_id|>system<|end_header_id|>\n\n{system_prompt}<|eot_id|>"
+                        f"<|start_header_id|>user<|end_header_id|>\n\n{uc}<|eot_id|>"
+                        "<|start_header_id|>assistant<|end_header_id|>\n\n<refined>"
+                    )
+
+                if prompt_type != "t5":
+                    prompt = _assemble_prompt(user_content)
+
                 # 2. Proportional max_tokens: CJK-heavy text needs ~1 token/char of headroom; cap runaway at 4096.
                 char_n = len(clean_text)
                 word_n = len(clean_text.split())
                 input_tokens_est = max(char_n // 2, word_n * 3, char_n // 4 + 200)
                 max_tokens = min(8192, max(256, int(char_n * 1.3) + 512, input_tokens_est * 3))
-    
-                raw_response = ""
-                gemma_degenerate = False
-                if prompt_type == "gemma":
-                    raw_response, gemma_degenerate = self._run_gemma_chat_completion(
-                        combined_user, max_tokens, temperature=tone_temp
-                    )
-                    if gemma_degenerate:
-                        log_transcription(
-                            " Gemma: chat path degenerate; retrying two-turn system/user template..."
-                        )
-                        prompt_fb = (
-                            f"<start_of_turn>system\n{system_prompt}<end_of_turn>\n"
-                            f"<start_of_turn>user\n{user_content}<end_of_turn>\n"
-                            "<start_of_turn>model\n"
-                        )
-                        raw_response, gemma_degenerate = self._run_gemma_raw_prompt_stream(
-                            prompt_fb, max_tokens, ["<end_of_turn>"], temperature=tone_temp
-                        )
-                else:
-                    raw_response, gemma_degenerate = self._run_refiner_completion(
-                        prompt, prompt_type, max_tokens, stop_tokens, temperature=tone_temp
-                    )
-                if gemma_degenerate:
-                    log_transcription(
-                        " Gemma refiner degeneracy (<unused*> / bad distribution). Using ASR transcript."
-                    )
-                    return _finalize_refiner_text(clean_text, self.use_simplified_chinese_output)
-    
-                raw_for_extract = self._strip_critical_rules_echo(raw_response)
-    
-                # Diagnostic: full LLM string often starts with an ASR echo or filler BEFORE <refined>;
-                # the pasted text comes from inside <refined> only — do not read this prefix as final output.
-                if raw_response:
-                    prev_n = min(140, len(raw_response))
-                    tail = "..." if len(raw_response) > prev_n else ""
-                    log_transcription(
-                        f" LLM response length={len(raw_response)}; start of string (may differ from pasted text): "
-                        f"'{raw_response[:prev_n]}{tail}'"
-                    )
-                else:
-                    log_transcription(" Warning: LLM returned empty response.")
-                    
-                # If standard instruction model (T5), just return the raw string
+
                 if prompt_type == "t5":
-                    # self.context_buffer = (self.context_buffer + " " + raw_response).strip()[-2000:]  # [DISABLED]
+                    output = self.model(prompt, stream=False, max_tokens=max_tokens, stop=stop_tokens,
+                                        echo=False, temperature=tone_temp, seed=42)
+                    raw_response = (output["choices"][0]["text"] or "").strip()
                     return _finalize_refiner_text(raw_response, self.use_simplified_chinese_output)
-    
-                # If Llama/Qwen, extract text from <refined> tags (strict, then partial/unclosed).
-                match = re.search(r"<refined>(.*?)</refined>", raw_for_extract, flags=re.DOTALL | re.IGNORECASE)
-                if not match:
-                    match = re.search(
-                        r"<\s*refined\s*>(.*?)(?:<\s*/\s*refined\s*>|$)",
-                        raw_for_extract,
-                        flags=re.DOTALL | re.IGNORECASE,
+
+                raw_response, degenerate = self._run_prefilled_completion(
+                    prompt, max_tokens, stop_tokens, temperature=tone_temp
+                )
+                if degenerate:
+                    # Do not return yet — fall through with the transcript so the
+                    # anti-echo retry below gets one chance at a clean generation.
+                    log_transcription(
+                        " Refiner degeneracy (<unused*> / bad distribution); will retry once."
                     )
-    
-                result = None
-                if match:
-                    log_transcription(" Regex extracted <refined> block successfully.")
-                    result = match.group(1).strip()
-                    result = re.sub(r"<\s*/?\s*refined\s*>", "", result, flags=re.IGNORECASE).strip()
-                    if result:
-                        pv_n = min(320, len(result))
-                        pv_tail = "..." if len(result) > pv_n else ""
-                        log_transcription(
-                            f" <refined> inner preview ({len(result)} chars; paste also runs digit/zh finalize): "
-                            f"'{result[:pv_n]}{pv_tail}'"
-                        )
+                    result = clean_text
+                elif not raw_response:
+                    # Empty body (model closed the tag immediately) — same per-process
+                    # failure family as verbatim echo; let the retry below handle it.
+                    log_transcription(" LLM returned empty response; will retry once.")
+                    result = clean_text
                 else:
-                    log_transcription(" Warning: Model failed to use <refined> tags.")
-                    fb = self._fallback_extract_refined_body(raw_for_extract, clean_text)
-                    if fb:
-                        log_transcription(f" Fallback extraction recovered {len(fb)} chars (heuristic, no tags).")
-                        result = fb
-                    elif "[Transcript]:" in raw_response:
-                        log_transcription("  Detected prompt echo in raw response. Attempting legacy strip...")
-                        parts = re.split(r"\[Transcript\]:.*?\n", raw_response, flags=re.DOTALL | re.IGNORECASE)
-                        if len(parts) > 1:
-                            result = parts[-1].strip()
-                            log_transcription(f"  Stripped echo. New candidate length: {len(result)}")
-                        else:
-                            result = raw_response
-                    elif self._looks_like_prompt_echo(raw_response):
-                        log_transcription(" Raw response looks like prompt echo only. Using ASR transcript (no refiner output).")
+                    # The completion is the tag body already (assistant turn was prefilled
+                    # with '<refined>'); drop any stray tag/turn markup the model emitted.
+                    result = re.sub(r"<\s*/?\s*refined\s*>", "", raw_response, flags=re.IGNORECASE)
+                    result = self._strip_gemma_turn_markup(result).strip()
+                    log_transcription(
+                        f" Refined body ({len(result)} chars; paste also runs digit/zh finalize): "
+                        f"'{result[:320]}{'...' if len(result) > 320 else ''}'"
+                    )
+                    if self._gemma_refined_body_is_invalid(result, clean_text):
+                        log_transcription(" Refined body empty/markup-only. Using ASR transcript.")
                         result = clean_text
-                    else:
-                        result = raw_for_extract or raw_response
-    
-                if prompt_type == "gemma" and result:
-                    stripped = self._strip_gemma_turn_markup(result)
-                    if self._gemma_refined_body_is_invalid(stripped, clean_text):
-                        log_transcription(
-                            " Gemma: refined text was only turn/markup tokens; trying fallback or ASR transcript."
-                        )
-                        fb = self._fallback_extract_refined_body(raw_for_extract, clean_text)
-                        fb2 = self._strip_gemma_turn_markup((fb or "").strip()) if fb else ""
-                        if fb2 and not self._gemma_refined_body_is_invalid(fb2, clean_text):
-                            result = fb2
-                        else:
-                            result = clean_text
-                    else:
-                        result = stripped
-    
+
+                # 3pre. Verbatim-echo retry: the quantized model has a per-process failure
+                # mode where it copies the transcript byte-for-byte instead of refining.
+                # A legitimate "nothing to change" pass still adds punctuation/capitalization,
+                # so an exact case-insensitive echo is a reliable failure signal. With a
+                # non-default persona/tone a transform is mandatory, so there the check also
+                # treats echo-plus-terminal-punctuation as failure. Retry once with an
+                # explicit nudge and decorrelated sampling; if it still echoes, accept it
+                # (input may genuinely need no changes).
+                def _echoed(candidate: str) -> bool:
+                    a = candidate.strip().casefold()
+                    b = clean_text.strip().casefold()
+                    if a == b:
+                        return True
+                    if self.tone not in ("Natural",) or self.character != "Writing Assistant":
+                        return a.rstrip(".!?。！？ ") == b.rstrip(".!?。！？ ")
+                    return False
+
+                if not is_command and _echoed(result):
+                    log_transcription(" Verbatim echo detected; retrying once with anti-echo nudge.")
+                    retry_uc = (
+                        f"{user_content}\n"
+                        "IMPORTANT: The transcript contains spoken-language disfluencies, casing, "
+                        "punctuation, or grammar that MUST be corrected per the CRITICAL RULES. "
+                        "Do NOT return the transcript verbatim."
+                    )
+                    raw_retry, deg_retry = self._run_prefilled_completion(
+                        _assemble_prompt(retry_uc), max_tokens, stop_tokens,
+                        temperature=max(tone_temp, 0.5),
+                    )
+                    if not deg_retry and raw_retry:
+                        cand = re.sub(r"<\s*/?\s*refined\s*>", "", raw_retry, flags=re.IGNORECASE)
+                        cand = self._strip_gemma_turn_markup(cand).strip()
+                        if cand and not self._gemma_refined_body_is_invalid(cand, clean_text):
+                            if not _echoed(cand):
+                                log_transcription(" Anti-echo retry produced a refinement; using it.")
+                            result = cand
+
                 # 3a. Strip trailing meta-commentary ("Note:", "I've preserved...", etc.)
                 result = self._strip_meta_commentary(result)
     
@@ -1902,81 +1983,6 @@ class GrammarChecker:
 
         return text
 
-    def _strip_critical_rules_echo(self, s: str) -> str:
-        """Remove regurgitated prompt chunks (Core Directive line, CRITICAL RULES, numbered rules)."""
-        s = (s or "").strip()
-        if not s:
-            return s
-        lines = s.split("\n")
-        out: list[str] = []
-        i, n = 0, len(lines)
-        rule_num = re.compile(r"^\s*\d+\.\s+[A-Z][A-Z0-9,\s/'&\-]{2,}.*:.*$")
-        while i < n:
-            low = lines[i].strip().lower()
-            if low.startswith("[core directive]"):
-                i += 1
-                continue
-            if low.startswith("### system overrides") or low.startswith("### additional user instructions"):
-                i += 1
-                continue
-            if low.startswith("critical rules"):
-                i += 1
-                while i < n:
-                    ln = lines[i].strip()
-                    if not ln:
-                        i += 1
-                        continue
-                    if rule_num.match(lines[i]):
-                        i += 1
-                        continue
-                    break
-                continue
-            out.append(lines[i])
-            i += 1
-        s = "\n".join(out).strip()
-
-        cr = (models_config.CRITICAL_RULES or "").strip()
-        if not cr:
-            return s
-        cr_lines = [x.strip() for x in cr.splitlines() if x.strip()]
-        s_lines = s.splitlines()
-        ri = 0
-        while ri < len(s_lines) and not s_lines[ri].strip():
-            ri += 1
-        if ri < len(s_lines) and s_lines[ri].strip().lower() == cr_lines[0].lower():
-            ci = 0
-            while ci < len(cr_lines) and ri < len(s_lines):
-                if not s_lines[ri].strip():
-                    ri += 1
-                    continue
-                if s_lines[ri].strip().lower() != cr_lines[ci].lower():
-                    break
-                ci += 1
-                ri += 1
-            if ci == len(cr_lines) or ci >= max(4, (len(cr_lines) * 2 + 2) // 3):
-                return "\n".join(s_lines[ri:]).strip()
-        return s
-
-    def _looks_like_prompt_echo(self, s: str) -> bool:
-        if not s:
-            return True
-        sl = s.lower()
-        markers = (
-            "[core directive]",
-            "[transcript]",
-            "must wrap your final",
-            "do not output anything outside",
-            "<example_",
-            "### system overrides",
-            "### additional user instructions",
-            "you are a precise text-processing api",
-            "output only the processed text",
-            "critical rules:",
-            "conservative refinement:",
-            "fluent refinement:",
-        )
-        return any(m in sl for m in markers)
-
     # Gemma chat templates may emit turn delimiters inside or instead of <refined>…</refined> body.
     _GEMMA_TURN_MARKUP_RE = re.compile(
         r"<\s*/?\s*start_of_turn\s*>|<\s*/?\s*end_of_turn\s*>",
@@ -2002,83 +2008,6 @@ class GrammarChecker:
         if not any(ch.isalnum() for ch in core):
             return True
         return False
-
-    def _fallback_extract_refined_body(self, raw: str, transcript: str) -> str | None:
-        """Recover refined text when tags are missing (Gemma often echoes instructions)."""
-        s = self._strip_critical_rules_echo((raw or "").strip())
-        t = (transcript or "").strip()
-        if not s:
-            return None
-
-        m = re.search(r"<\s*refined\s*>(.*?)(?:<\s*/\s*refined\s*>|$)", s, flags=re.DOTALL | re.IGNORECASE)
-        if m:
-            body = self._strip_gemma_turn_markup(m.group(1).strip())
-            if body and not self._looks_like_prompt_echo(body):
-                if self.profile.get("prompt_type") == "gemma" and self._gemma_refined_body_is_invalid(
-                    body, transcript
-                ):
-                    pass
-                else:
-                    return body
-
-        if re.search(r"\boutput:\s*", s, flags=re.IGNORECASE):
-            tail = re.split(r"(?i)\boutput:\s*", s)[-1].strip()
-            if tail and len(tail) < len(s):
-                s = tail
-
-        line_starts = (
-            "[core directive]",
-            "[transcript]",
-            "### additional",
-            "### system overrides",
-            "[strict identity",
-            "[strict style",
-        )
-        lines = s.split("\n")
-        out_lines: list[str] = []
-        for line in lines:
-            low = line.strip().lower()
-            if not out_lines and not low:
-                continue
-            if not out_lines:
-                if any(low.startswith(p) for p in line_starts):
-                    continue
-                if low.startswith("refine transcript:") or low.startswith("critical formatting"):
-                    continue
-                if low.startswith("critical rules"):
-                    continue
-            out_lines.append(line)
-        candidate = "\n".join(out_lines).strip()
-
-        if t:
-            parts = candidate.split("\n", 1)
-            first = parts[0].strip()
-            if first.lower() == t.lower():
-                candidate = parts[1].strip() if len(parts) > 1 else ""
-            elif len(first) >= 12 and len(t) >= 12 and t.lower().startswith(first.lower()[:12]):
-                candidate = parts[1].strip() if len(parts) > 1 else ""
-
-        paras = [p.strip() for p in re.split(r"\n\s*\n+", candidate) if p.strip()]
-        scored: list[tuple[int, str]] = []
-        for p in paras:
-            if self._looks_like_prompt_echo(p):
-                continue
-            pl = len(p)
-            if pl < max(4, len(t) // 8 if t else 4):
-                continue
-            if t and pl > max(500, len(t) * 10):
-                continue
-            scored.append((abs(pl - len(t)), p))
-        if scored:
-            scored.sort(key=lambda x: x[0])
-            return scored[0][1]
-
-        if candidate and not self._looks_like_prompt_echo(candidate):
-            cap = max(200, len(t) * 10) if t else 200
-            if len(candidate) <= cap:
-                return candidate
-
-        return None
 
     # --- Prompt-echo fingerprints (substrings the LLM may regurgitate) ---
     _PROMPT_FINGERPRINTS = [
@@ -2147,6 +2076,13 @@ class GrammarChecker:
             if refined_lower.startswith(prefix):
                 log_transcription(f" [Hallucination Guard] Assistant preamble detected: '{prefix}'. Returning original.")
                 return original
+
+        # Check 3b: Japanese language-switch guard. Japanese input virtually always
+        # contains kana; if the input had kana but the "refined" text has CJK and no
+        # kana, the model rewrote Japanese into Chinese — reject.
+        if re.search(r"[぀-ヿ]", original) and _contains_cjk_char(refined) and not re.search(r"[぀-ヿ]", refined):
+            log_transcription(" [Hallucination Guard] Japanese input rewritten without kana (language switch). Returning original.")
+            return original
 
         # Check 4: Character-level repetition guard (e.g., "GGGGGGGG")
         # Matches any non-whitespace character repeated 4 or more times

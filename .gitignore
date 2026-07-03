@@ -107,3 +107,13 @@ wheels/*.whl
 # PyInstaller Test Artifacts
 *.spec
 test_*.py
+
+# Refiner eval results (scripts/eval_refiner.py)
+eval_results/
+privox_worker.log*
+
+# Allow benchmark and evaluation tools to be tracked
+!scripts/eval_cases.json
+!scripts/benchmark_ct2_asr.py
+!src/benchmark_ct2_asr.py
+

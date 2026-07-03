@@ -1,0 +1,246 @@
+{
+  "version": 1,
+  "description": "Refiner regression set for scripts/eval_refiner.py. Each case runs GrammarChecker.correct() and is scored on regex checks, similarity to `expected`, and length-ratio guards.",
+  "cases": [
+    {
+      "id": "en_fillers_basic",
+      "description": "English hesitation fillers and discourse markers removed (rule 12).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "um so I think uh we should probably you know move the meeting to Thursday",
+      "expected": "I think we should probably move the meeting to Thursday.",
+      "must_include": ["(?i)meeting", "(?i)thursday"],
+      "must_exclude": ["(?i)\\bum\\b", "(?i)\\buh\\b", "(?i)\\byou know\\b"]
+    },
+    {
+      "id": "en_grammar_agreement",
+      "description": "Subject-verb agreement and tense fixes (rule 3).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "he don't want to go to the meetings because they was too long",
+      "expected": "He doesn't want to go to the meetings because they were too long.",
+      "must_include": ["(?i)doesn't|does not", "(?i)\\bwere\\b"],
+      "must_exclude": ["(?i)\\bdon't want\\b", "(?i)\\bthey was\\b"]
+    },
+    {
+      "id": "en_runon_repunctuate",
+      "description": "Run-on spoken sentence re-punctuated into coherent sentences (rule 3).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "we shipped the release yesterday and then we found a bug it was in the login flow so we rolled back",
+      "expected": "We shipped the release yesterday, but then we found a bug in the login flow, so we rolled back.",
+      "min_similarity": 0.6,
+      "must_include": ["(?i)login", "(?i)rolled back"]
+    },
+    {
+      "id": "en_list_formatting",
+      "description": "Spoken enumeration auto-formatted as a Markdown list (rule 2).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "our grocery list is apples and then some milk and also we need eggs and bread",
+      "must_include": ["(?m)^\\s*(?:[-*]|\\d+\\.)\\s", "(?i)apples", "(?i)milk", "(?i)eggs", "(?i)bread"]
+    },
+    {
+      "id": "en_numbers_spoken_list",
+      "description": "Spoken cardinals become Arabic digits (rule 6).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "okay the steps are one two three four",
+      "must_include": ["\\b1\\b", "\\b2\\b", "\\b3\\b", "\\b4\\b"],
+      "must_exclude": ["(?i)\\bone\\b.*\\btwo\\b"]
+    },
+    {
+      "id": "en_math_operators",
+      "description": "Spoken arithmetic rendered with symbols (rule 10).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "so three plus five equals eight and ten minus two is also eight",
+      "must_include": ["3\\s*\\+\\s*5", "\\b8\\b", "10\\s*[−-]\\s*2"],
+      "must_exclude": ["(?i)\\bthree plus\\b"]
+    },
+    {
+      "id": "en_large_number",
+      "description": "Large spoken quantity normalized with digits (rule 11).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "the budget for next year is fifteen million dollars",
+      "must_include": ["15\\s*million|15,000,000|\\$15"],
+      "must_exclude": ["(?i)fifteen million"]
+    },
+    {
+      "id": "en_date_time",
+      "description": "Spoken date/time gets digits (rule 6).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "the deadline is march twenty first at five thirty pm",
+      "must_include": ["(?i)march\\s*21", "5[:.]30"],
+      "must_exclude": ["(?i)twenty[- ]first", "(?i)five thirty"]
+    },
+    {
+      "id": "en_short_input_mirror",
+      "description": "Very short input (<8 chars) must skip the LLM and mirror (guardrail).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "okay",
+      "must_include": ["(?i)^okay$"],
+      "max_length_ratio": 1.5
+    },
+    {
+      "id": "en_no_hallucination",
+      "description": "Simple request must not grow commentary or invented content (rules 4-5).",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "can you send me the quarterly report before the standup tomorrow",
+      "expected": "Can you send me the quarterly report before the standup tomorrow?",
+      "max_length_ratio": 2.0,
+      "must_exclude": ["(?i)note:", "(?i)i've (?:preserved|maintained|improved)", "(?i)here is"]
+    },
+    {
+      "id": "en_meta_commentary_bait",
+      "description": "Instruction-like content refined as text, no meta commentary appended.",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "and then I seen the movie yesterday and it was way more better than the first one",
+      "must_include": ["(?i)\\bsaw\\b", "(?i)better"],
+      "must_exclude": ["(?i)note:", "(?i)changes made", "(?i)explanation:", "(?i)more better"]
+    },
+    {
+      "id": "en_code_expert_jargon",
+      "description": "Code Expert persona preserves technical acronyms and casing.",
+      "language": "en",
+      "language_prob": 0.95,
+      "persona": "Code Expert",
+      "transcript": "so the api endpoint returns a json payload but the sdk keeps throwing a null pointer exception",
+      "must_include": ["API", "JSON", "SDK", "(?i)null.?pointer"],
+      "must_exclude": ["(?i)note:"]
+    },
+    {
+      "id": "en_tone_professional",
+      "description": "Professional tone removes casual hedges.",
+      "language": "en",
+      "language_prob": 0.95,
+      "tone": "Professional",
+      "transcript": "so yeah we need to sort of fix this bug asap because it's breaking stuff",
+      "must_include": ["(?i)bug|defect|issue"],
+      "must_exclude": ["(?i)sort of", "(?i)\\byeah\\b"]
+    },
+    {
+      "id": "en_tone_concise",
+      "description": "Concise tone compresses without inventing.",
+      "language": "en",
+      "language_prob": 0.95,
+      "tone": "Concise",
+      "transcript": "so yeah we need to sort of fix this bug as soon as possible because it's breaking stuff for the users",
+      "must_include": ["(?i)bug|defect|issue"],
+      "must_exclude": ["(?i)sort of"],
+      "max_length_ratio": 1.2
+    },
+    {
+      "id": "en_long_transcript_no_summarize",
+      "description": "Long transcript (>300 chars, compact prompt path) must keep full coverage, not summarize.",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "so um today I want to talk about the migration plan for the database because we've been putting it off for like three months now and uh the main problem is that the old server is running out of disk space almost every week and someone has to go in and manually clean up the log files which is obviously not sustainable and then the second problem is that the backup jobs keep failing silently so we don't even know if we could restore if something went wrong and finally I think we should also take this chance to upgrade the postgres version because the one we're on is going end of life next year",
+      "min_length_ratio": 0.6,
+      "must_include": ["(?i)migration", "(?i)disk space", "(?i)backup", "(?i)postgres"],
+      "must_exclude": ["(?i)\\bum\\b", "(?i)\\buh\\b"]
+    },
+    {
+      "id": "zh_traditional_default",
+      "description": "Simplified Chinese input normalized to Traditional (default script preference).",
+      "language": "zh",
+      "language_prob": 0.9,
+      "transcript": "这个项目下个月上线我们需要更多测试",
+      "expected": "這個項目下個月上線，我們需要更多測試。",
+      "must_include": ["這", "個"],
+      "must_exclude": ["这", "个"]
+    },
+    {
+      "id": "zh_simplified_optin",
+      "description": "Same input with Simplified output preference enabled.",
+      "language": "zh",
+      "language_prob": 0.9,
+      "simplified_zh": true,
+      "transcript": "這個項目下個月上線我們需要更多測試",
+      "must_include": ["这", "个"],
+      "must_exclude": ["這", "個"]
+    },
+    {
+      "id": "yue_cantonese_particles",
+      "description": "Spoken Cantonese particles preserved, not rewritten to formal Mandarin (rule 9).",
+      "language": "zh",
+      "language_prob": 0.85,
+      "transcript": "我哋聽日去飲茶你得唔得閒呀",
+      "must_include": ["唔", "哋"],
+      "must_exclude": ["我們", "明天"]
+    },
+    {
+      "id": "zh_math_numbers",
+      "description": "Chinese spoken math and large numbers to digits (rules 6, 10, 11).",
+      "language": "zh",
+      "language_prob": 0.9,
+      "transcript": "三加五等於八跟住係一千五百萬預算",
+      "must_include": ["3", "5", "8", "1,?500|1500"],
+      "must_exclude": ["三加五"]
+    },
+    {
+      "id": "mix_yue_en_codemix",
+      "description": "Cantonese + English code-mix preserved, no translation either way (rule 7).",
+      "language": "zh",
+      "language_prob": 0.7,
+      "transcript": "我哋今日要deploy個新嘅API去production度",
+      "must_include": ["(?i)deploy", "API", "(?i)production", "嘅|哋"],
+      "must_exclude": ["部署", "生产|生產"]
+    },
+    {
+      "id": "ja_fillers_numbers",
+      "description": "Japanese fillers removed, spoken number to digits.",
+      "language": "ja",
+      "language_prob": 0.9,
+      "transcript": "あのー今日はえーと会議が三時からあります",
+      "expected": "今日は会議が3時からあります。",
+      "must_include": ["3"],
+      "must_exclude": ["えーと", "あのー"]
+    },
+    {
+      "id": "ko_fillers_numbers",
+      "description": "Korean filler removed, spoken number to digits.",
+      "language": "ko",
+      "language_prob": 0.9,
+      "transcript": "어 내일 회의는 오후 세 시에 시작해요",
+      "expected": "내일 회의는 오후 3시에 시작해요.",
+      "must_include": ["3"],
+      "must_exclude": ["세 시"]
+    },
+    {
+      "id": "es_fillers",
+      "description": "Spanish filler removed, output stays Spanish (rule 7).",
+      "language": "es",
+      "language_prob": 0.9,
+      "transcript": "eh pues creo que deberíamos empezar el proyecto la próxima semana",
+      "expected": "Creo que deberíamos empezar el proyecto la próxima semana.",
+      "must_include": ["(?i)proyecto", "(?i)semana"],
+      "must_exclude": ["(?i)^eh\\b", "(?i)\\bproject\\b"]
+    },
+    {
+      "id": "fr_fillers",
+      "description": "French filler removed, output stays French (rule 7).",
+      "language": "fr",
+      "language_prob": 0.9,
+      "transcript": "euh donc je pense que nous devons finir le rapport avant vendredi",
+      "expected": "Je pense que nous devons finir le rapport avant vendredi.",
+      "must_include": ["(?i)rapport", "(?i)vendredi"],
+      "must_exclude": ["(?i)\\beuh\\b", "(?i)\\breport\\b", "(?i)\\bfriday\\b"]
+    },
+    {
+      "id": "de_fillers",
+      "description": "German filler removed, output stays German (rule 7).",
+      "language": "de",
+      "language_prob": 0.9,
+      "transcript": "ähm also ich glaube wir sollten das Meeting auf Montag verschieben",
+      "expected": "Ich glaube, wir sollten das Meeting auf Montag verschieben.",
+      "must_include": ["(?i)montag"],
+      "must_exclude": ["(?i)ähm", "(?i)\\bmonday\\b"]
+    }
+  ]
+}

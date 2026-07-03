@@ -683,13 +683,20 @@ class SettingsGUI(QMainWindow):
                 self.custom_prompts[key] = clean_prompt
                 self.prefs["custom_prompts"] = self.custom_prompts
 
-        # --- Migration: legacy ASR labels / folder ids ---
+        # --- Migration: legacy / removed ASR labels and folder ids → Qwen ---
         _wm_pref = self.prefs.get("whisper_model")
-        if _wm_pref:
-            self.prefs["whisper_model"] = models_config.migrate_asr_display_name(_wm_pref)
+        _wm_migrated = models_config.migrate_removed_asr_label(_wm_pref) or _wm_pref
+        _wm_migrated = models_config.migrate_asr_display_name(_wm_migrated)
+        if _wm_migrated != _wm_pref:
+            self.prefs["whisper_model"] = _wm_migrated
         _wm_tech = self.tech_config.get("whisper_model")
-        if _wm_tech:
-            self.tech_config["whisper_model"] = models_config.migrate_asr_folder_id(_wm_tech)
+        _wm_tech_migrated = models_config.migrate_asr_folder_id(_wm_tech)
+        if _wm_tech_migrated != _wm_tech:
+            self.tech_config["whisper_model"] = _wm_tech_migrated
+        if self.prefs.get("whisper_model") in models_config.REMOVED_ASR_LABELS:
+            self.prefs["whisper_model"] = models_config.DEFAULT_ASR
+        if self.tech_config.get("whisper_model") in models_config.REMOVED_ASR_LABELS:
+            self.tech_config["whisper_model"] = models_config.DEFAULT_ASR_WHISPER_MODEL
         _asr_entry = None
         for m in models_config.ASR_LIBRARY:
             if m["name"] == self.prefs.get("whisper_model"):
@@ -713,13 +720,6 @@ class SettingsGUI(QMainWindow):
         if self.tech_config.get("current_refiner") == "Standard (Llama 3.2)":
             self.tech_config["current_refiner"] = models_config.DEFAULT_LLM
 
-        # --- Migration: removed ASR options (library + old id stored in tech_config) ---
-        removed_asr_labels = frozenset({"Qwen2-Audio-7B", "qwen2-audio-7b"})
-        if self.prefs.get("whisper_model") in removed_asr_labels:
-            self.prefs["whisper_model"] = models_config.DEFAULT_ASR
-        if self.tech_config.get("whisper_model") in removed_asr_labels:
-            self.tech_config["whisper_model"] = models_config.DEFAULT_ASR_WHISPER_MODEL
-            
         # --- Migration: legacy refiner labels → current display names ---
         for key in ("current_refiner",):
             v = self.prefs.get(key)

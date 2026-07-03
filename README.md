@@ -35,7 +35,7 @@ A powerful, private, and fully local voice input assistant for Windows. Privox c
 ### 2. How to Use
 
 > [!NOTE]
-> **VRAM Usage**: Privox runs its AI models in a separate worker process. When the **VRAM Saver** kicks in after idle, that process is terminated so **GPU memory returns to ~0**. A lightweight **warm** worker (no models loaded) stays ready so the next wake skips process spawn. Models load **only when you press the hotkey** again — wake time depends on your ASR choice (~2–5 s for **Distil-Whisper** / **Whisper Turbo Cantonese CT2**, ~8–12 s for **Qwen-ASR**). Set **VRAM Saver timeout to 0** to keep models resident for instant response (~4–7 GB VRAM). Set `PRIVOX_WORKER_ISOLATION=0` to use the legacy in-process engine.
+> **VRAM Usage**: Privox runs its AI models in a separate worker process. When the **VRAM Saver** kicks in after idle, that process is terminated so **GPU memory returns to ~0**. A lightweight **warm** worker (no models loaded) stays ready so the next wake skips process spawn. Models load **only when you press the hotkey** again — wake time depends on your ASR choice (~2–5 s for **Distil-Whisper**, ~8–12 s for **Qwen-ASR**). Set **VRAM Saver timeout to 0** to keep models resident for instant response (~4–7 GB VRAM). Set `PRIVOX_WORKER_ISOLATION=0` to use the legacy in-process engine.
 
 - **Always Ready**: Once launched, Privox lives in your **System Tray** (near the clock). You can right-click the icon to access Settings or exit the app.
 - **Tap your hotkey** (default: `F8`): The app starts listening (you'll see a small animation in your taskbar).
@@ -50,10 +50,9 @@ A powerful, private, and fully local voice input assistant for Windows. Privox c
 
 > [!NOTE]
 > **Speech model choices (Settings → AI Models)**  
-> - **Qwen-ASR v3 0.6B** (default): best overall multilingual / code-mixed quality; slower idle wake.  
-> - **Qwen-ASR v3 1.7B**: higher quality when you have more VRAM.  
-> - **Distil-Whisper Large v3 (English)**: fastest idle wake for **English-only** dictation (faster-whisper / CT2).  
-> - **Whisper Turbo Cantonese (CT2)**: Cantonese + English code-mix with fast wake; long English passages stay in English (per-segment language detection). Not recommended for Mandarin-only speech.
+> - **Qwen-ASR v3 1.7B** (default): best overall multilingual / code-mixed quality, including Cantonese.  
+> - **Qwen-ASR v3 0.6B**: lighter VRAM footprint with strong multilingual quality.  
+> - **Distil-Whisper Large v3.5 (English)**: fastest idle wake for **English-only** dictation (faster-whisper / CT2).
 
 ## ⚙️ Simple Controls
 
@@ -81,8 +80,8 @@ You don't need to be a computer expert to customize Privox. Just right-click the
 
 ## ⚠️ Known Limitations
 
-- **Default speech model**: First-time setup downloads **Qwen-ASR v3 0.6B** (see `config.json`). **Distil-Whisper Large v3 (English)** and **Whisper Turbo Cantonese (CT2)** use faster-whisper (CT2) for lower VRAM and faster idle wake. **Qwen-ASR v3 1.7B** is optional for higher multilingual quality.
-- **Multilingual accuracy varies**: Voice-to-text is **Qwen3-ASR** or **faster-whisper (Distil / Cantonese turbo)** depending on Settings. See the speech-model note under [How to Use](#2-how-to-use).
+- **Default speech model**: First-time setup downloads **Qwen-ASR v3 1.7B** (see `config.json`). **Qwen-ASR v3 0.6B** is available for lower VRAM. **Distil-Whisper Large v3.5 (English)** uses faster-whisper (CT2) for English-only dictation with faster idle wake. The retired **Whisper Turbo Cantonese (CT2)** preset is migrated automatically to Qwen-ASR.
+- **Multilingual accuracy varies**: Voice-to-text is **Qwen3-ASR** or **faster-whisper (Distil)** depending on Settings. See the speech-model note under [How to Use](#2-how-to-use).
 - **Accent variations may affect transcription accuracy**: The voice-to-text engine can be sensitive to strong or regional accents, which is an inherent limitation of the underlying ASR technology. If transcription quality seems off, try switching to a different ASR model in **Settings** (e.g., the Multilingual model may handle diverse accents better).
 - **Occasional LLM hallucination**: Although multiple safeguards are in place, the refiner model may occasionally add, rephrase, or embellish words beyond the original transcript. The refiner's reply is constrained to the `<refined>` output structure (assistant-turn prefill + stop token); if generation degenerates or merely echoes the transcript when edits were clearly needed, Privox retries once and otherwise falls back to the raw transcription. If you notice output that doesn't match what you said, please report it.
 - **Mixed-language in one utterance**: ASR quality still varies when you code-mix (e.g. English technical terms inside Chinese). The refiner is instructed to **preserve** Latin + CJK in the same sentence rather than translating everything to one language; if you see unwanted rewriting, try another ASR model or report an issue with a short example.
@@ -136,7 +135,7 @@ Privox runs the ASR + refiner models in a **separate, killable worker process** 
 Behaviour:
 
 - **Idle VRAM ≈ 0**: at `vram_timeout` (default 60 s) the loaded worker is killed (weights + CUDA context) and a **warm** worker (no models, ~0 VRAM) is respawned. By default Privox does **not** reload models until your next hotkey (`PRIVOX_IDLE_PRELOAD_ASR` defaults to `0`).
-- **Wake from idle**: warm worker has already paid spawn + import; you only wait for model load. Typical: **~2–5 s** (Distil / Cantonese CT2), **~8–12 s** (Qwen-ASR 0.6B).
+- **Wake from idle**: warm worker has already paid spawn + import; you only wait for model load. Typical: **~2–5 s** (Distil), **~8–12 s** (Qwen-ASR 0.6B).
 - **Extended idle (tier 2, optional)**: `worker_kill_timeout` defaults to **0** (disabled). When set (e.g. `PRIVOX_WORKER_KILL_TIMEOUT=3600`), the warm worker is recycled after long idle; Privox respawns a fresh warm process immediately so the next wake still skips spawn+import.
 - **Pre-warm Models on Startup** (Settings → General): load at launch for an instant first transcription (idle saver still frees VRAM after `vram_timeout`).
 - **Faster idle wake at cost of VRAM**: `PRIVOX_IDLE_PRELOAD_ASR=1` preloads models after tier-1 idle.
@@ -182,7 +181,6 @@ faster-whisper / CT2 (`whisper`):
     "repo": "org/my-model-ct2",
     "backend": "whisper",
     "whisper_language": "en",  # optional pin, e.g. en
-    "whisper_code_mix": True,  # optional: per-segment LID for Cantonese+English
     "description": "Short description.",
 }
 ```

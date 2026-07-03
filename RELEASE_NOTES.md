@@ -20,6 +20,7 @@ This release introduces significant optimizations to the AI refiner engine, dram
 - **Fixed Gemma 4 E4B IT Degeneracy**: Resolved a critical issue where `n_batch=256` caused the llama.cpp engine to generate endless `<unused24>` tokens with Gemma 4 GGUFs, which previously triggered a silent fallback to raw transcripts. Capped `n_batch` to 512 (or 128 on lower-VRAM cards).
 - **Fixed Japanese Translation Corruption**: Prevented `zhconv` from converting Japanese Kanji ideographs during Chinese output script normalization.
 - **Regression Evaluation Harness**: Added `scripts/eval_refiner.py` and `scripts/eval_cases.json` to allow developers to run `pixi run eval-refiner` to verify refiner performance against 25 real-world multi-lingual cases.
+- **Retired Whisper Turbo Cantonese (CT2) Preset**: Wake-up performance improvements make the dedicated Cantonese faster-whisper model unnecessary. It has been removed from Settings; legacy selections migrate to **Qwen-ASR v3 1.7B** (or **0.6B** where folder-id migration applies). Multilingual / Cantonese dictation now uses Qwen-ASR directly.
 
 ---
 

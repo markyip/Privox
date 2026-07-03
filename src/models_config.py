@@ -31,15 +31,6 @@ ASR_LIBRARY = [
         "description": "Fast English (CT2). State-of-the-art distil-whisper 3.5 for English dictation.",
     },
     {
-        "name": "Whisper Turbo Cantonese (CT2)",
-        "whisper_repo": "JackyHoCL/whisper-large-v3-turbo-cantonese-yue-english-ct2",
-        "whisper_model": "large-v3-turbo-cantonese-yue",
-        "repo": "JackyHoCL/whisper-large-v3-turbo-cantonese-yue-english-ct2",
-        "backend": "whisper",
-        "whisper_code_mix": True,
-        "description": "Cantonese + English (CT2 turbo). Per-segment LID keeps long English passages in English.",
-    },
-    {
         "name": "Qwen-ASR v3 0.6B",
         "whisper_repo": "Qwen/Qwen3-ASR-0.6B",
         "whisper_model": "qwen3-asr-0.6b",
@@ -57,26 +48,54 @@ ASR_LIBRARY = [
     },
 ]
 
+# Retired ASR presets (removed from ASR_LIBRARY; migrated to Qwen on load).
+REMOVED_ASR_LABELS = frozenset({
+    "Qwen2-Audio-7B",
+    "qwen2-audio-7b",
+    "Whisper Large v3 Turbo (Cantonese)",
+    "Whisper Small Cantonese (CT2)",
+    "Whisper Turbo Cantonese (CT2)",
+    "small-cantonese-yue",
+    "large-v3-turbo-cantonese-yue",
+})
+
 # Legacy Settings labels → current ASR_LIBRARY display name.
 ASR_NAME_MIGRATIONS: dict[str, str] = {
     "Distil-Whisper Large v3 (English)": "Distil-Whisper Large v3.5 (English)",
     "OpenAI Whisper Small": "Distil-Whisper Large v3.5 (English)",
-    "Whisper Large v3 Turbo (Multilingual)": "Qwen-ASR v3 0.6B",
-    "Whisper Large v3 Turbo (Cantonese)": "Whisper Turbo Cantonese (CT2)",
-    "Whisper Small Cantonese (CT2)": "Whisper Turbo Cantonese (CT2)",
+    "Whisper Large v3 Turbo (Multilingual)": "Qwen-ASR v3 1.7B",
+    "Whisper Large v3 Turbo (Cantonese)": "Qwen-ASR v3 1.7B",
+    "Whisper Small Cantonese (CT2)": "Qwen-ASR v3 1.7B",
+    "Whisper Turbo Cantonese (CT2)": "Qwen-ASR v3 1.7B",
     "Qwen3-ASR 0.6B (Multilingual)": "Qwen-ASR v3 0.6B",
     "Qwen3-ASR 1.7B (Multilingual)": "Qwen-ASR v3 1.7B",
     "small": "Distil-Whisper Large v3.5 (English)",
-    "large-v3-turbo": "Qwen-ASR v3 0.6B",
+    "large-v3-turbo": "Qwen-ASR v3 1.7B",
 }
 
 # Legacy config.json folder ids → current folder id (obsolete presets only).
 ASR_FOLDER_ID_MIGRATIONS: dict[str, str] = {
     "small": "distil-large-v3.5",
     "distil-large-v3": "distil-large-v3.5",
-    "large-v3-turbo": "qwen3-asr-0.6b",
-    "small-cantonese-yue": "large-v3-turbo-cantonese-yue",
+    "large-v3-turbo": "qwen3-asr-1.7b",
+    "small-cantonese-yue": "qwen3-asr-1.7b",
+    "large-v3-turbo-cantonese-yue": "qwen3-asr-1.7b",
 }
+
+
+def migrate_removed_asr_label(name: str | None) -> str | None:
+    """Map retired ASR display names / folder ids to a current Qwen ASR preset."""
+    if not name:
+        return name
+    key = str(name).strip()
+    if key not in REMOVED_ASR_LABELS:
+        return name
+    if key in ASR_FOLDER_ID_MIGRATIONS:
+        folder_id = migrate_asr_folder_id(key)
+        for m in ASR_LIBRARY:
+            if m.get("whisper_model") == folder_id:
+                return m["name"]
+    return migrate_asr_display_name(key)
 
 
 def migrate_asr_display_name(name: str | None) -> str:
@@ -183,15 +202,6 @@ def refiner_gguf_min_complete_bytes(file_name: str) -> int:
 DEFAULT_ASR = "Qwen-ASR v3 1.7B"
 # English-focused faster-whisper preset (Settings + PRIVOX_NO_TORCH fallback).
 DEFAULT_ASR_ENGLISH = "Distil-Whisper Large v3.5 (English)"
-# Cantonese-focused faster-whisper preset (JackyHoCL CT2, language=yue).
-DEFAULT_ASR_CANTONESE = "Whisper Turbo Cantonese (CT2)"
-
-# faster-whisper initial_prompt for Cantonese+English code-mix presets (whisper_code_mix=True).
-WHISPER_CODE_MIX_PROMPT = (
-    "The transcript mixes Cantonese and English. "
-    "Write spoken Cantonese in Chinese characters and English words or sentences in English. "
-    "Do not translate English speech into Chinese."
-)
 # Folder id under models/whisper-<id> and config.json "whisper_model" (keep in sync with ASR_LIBRARY entry).
 DEFAULT_ASR_WHISPER_MODEL = "qwen3-asr-1.7b"
 DEFAULT_LLM = "Gemma 4 E4B IT (TurboQuant)"

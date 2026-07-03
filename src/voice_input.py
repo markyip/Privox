@@ -1012,8 +1012,6 @@ WHISPER_REPO = "Qwen/Qwen3-ASR-1.7B"
 ASR_BACKEND = "qwen_asr"
 # Optional ISO code passed to faster-whisper (e.g. en for English-only CT2).
 WHISPER_TRANSCRIBE_LANGUAGE = None
-# When True, use per-segment language ID + code-mix prompt instead of pinning one language.
-WHISPER_CODE_MIX = False
 
 # Fallback refiner when profile is empty (matches LLM_LIBRARY[0])
 GRAMMAR_REPO = models_config.LLM_LIBRARY[0]["repo_id"]
@@ -1107,16 +1105,8 @@ def _build_faster_whisper_transcribe_kwargs(audio_data) -> dict:
     )
     _seg_lid = (os.environ.get("PRIVOX_WHISPER_PER_SEGMENT_LANGUAGE") or "").strip().lower()
     _use_per_segment_lang = _seg_lid not in ("0", "false", "no", "off")
-    _mix_prompt = (
-        models_config.WHISPER_CODE_MIX_PROMPT
-        if WHISPER_CODE_MIX
-        else "Transcript may mix English and Chinese; keep each language in its usual spelling."
-    )
-    if WHISPER_CODE_MIX:
-        # Always use per-segment LID for code-mix presets (do not pin yue for the whole whole clip).
-        _asr_kw["multilingual"] = True
-        _asr_kw["initial_prompt"] = _mix_prompt
-    elif WHISPER_TRANSCRIBE_LANGUAGE:
+    _mix_prompt = "Transcript may mix English and Chinese; keep each language in its usual spelling."
+    if WHISPER_TRANSCRIBE_LANGUAGE:
         _asr_kw["language"] = WHISPER_TRANSCRIBE_LANGUAGE
     elif _use_per_segment_lang:
         _asr_kw["multilingual"] = True
@@ -3531,11 +3521,16 @@ class VoiceInputApp:
                 self.grammar_checker.use_simplified_chinese_output = self.use_simplified_chinese_output
             
             # ASR Model resolution
-            global WHISPER_SIZE, WHISPER_REPO, ASR_BACKEND, WHISPER_TRANSCRIBE_LANGUAGE, WHISPER_CODE_MIX
+            global WHISPER_SIZE, WHISPER_REPO, ASR_BACKEND, WHISPER_TRANSCRIBE_LANGUAGE
             old_whisper = WHISPER_SIZE
             _wm_pref = prefs.get("whisper_model")
+            _wm_orig = _wm_pref
             if _wm_pref:
+                _wm_pref = models_config.migrate_removed_asr_label(_wm_pref) or _wm_pref
                 _wm_pref = models_config.migrate_asr_display_name(_wm_pref)
+                if _wm_pref != _wm_orig:
+                    prefs["whisper_model"] = _wm_pref
+                    self._update_user_prefs(lambda p: p.__setitem__("whisper_model", _wm_pref))
             _prefs_wm_missing = not prefs.get("whisper_model")
             if not _wm_pref:
                 _wr_cfg = (config.get("whisper_repo") or "").strip()
@@ -3570,7 +3565,6 @@ class VoiceInputApp:
             WHISPER_REPO = "Qwen/Qwen3-ASR-1.7B"
             WHISPER_SIZE = models_config.DEFAULT_ASR_WHISPER_MODEL
             WHISPER_TRANSCRIBE_LANGUAGE = None
-            WHISPER_CODE_MIX = False
 
             ASR_BACKEND = "qwen_asr"
             matched_asr = False
@@ -3582,7 +3576,6 @@ class VoiceInputApp:
                     ASR_BACKEND = asr.get("backend", "whisper")
                     _wl = asr.get("whisper_language")
                     WHISPER_TRANSCRIBE_LANGUAGE = (_wl or "").strip() or None
-                    WHISPER_CODE_MIX = bool(asr.get("whisper_code_mix"))
                     matched_asr = True
                     break
             if not matched_asr and self.asr_library:
@@ -3597,7 +3590,6 @@ class VoiceInputApp:
                         ASR_BACKEND = asr.get("backend", "whisper")
                         _wl = asr.get("whisper_language")
                         WHISPER_TRANSCRIBE_LANGUAGE = (_wl or "").strip() or None
-                        WHISPER_CODE_MIX = bool(asr.get("whisper_code_mix"))
                         self.active_asr_name = asr["name"]
                         break
 
@@ -3613,10 +3605,8 @@ class VoiceInputApp:
                         WHISPER_SIZE = asr.get("whisper_model") or asr.get("name") or WHISPER_SIZE
                         _wl = asr.get("whisper_language")
                         WHISPER_TRANSCRIBE_LANGUAGE = (_wl or "").strip() or None
-                        WHISPER_CODE_MIX = bool(asr.get("whisper_code_mix"))
                         self.active_asr_name = asr["name"]
                         break
-
             _new_asr_key = (ASR_BACKEND, WHISPER_SIZE)
             _prev_asr_key = getattr(self, "_last_configured_asr_key", None)
             self._last_configured_asr_key = _new_asr_key

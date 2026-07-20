@@ -127,6 +127,16 @@ def migrate_asr_folder_id(folder_id: str | None) -> str:
 # google/gemma-4-*-it-assistant are separate MTP drafters for speculative decoding — not listed here.
 LLM_LIBRARY = [
     {
+        "name": "Gemma 4 E4B IT (Google QAT Q4_0)",
+        "repo_id": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+        "file_name": "gemma-4-E4B_q4_0-it.gguf",
+        "prompt_type": "gemma",
+        "turboquant": True,
+        "n_ctx": 8192,
+        "n_gpu_layers": 42,
+        "description": "Official Google QAT Q4_0 GGUF of gemma-4-E4B-it. Default trial vs Unsloth Dynamic 4-bit.",
+    },
+    {
         "name": "Gemma 4 E4B IT (TurboQuant)",
         "repo_id": "unsloth/gemma-4-E4B-it-GGUF",
         "file_name": "gemma-4-E4B-it-UD-Q4_K_XL.gguf",
@@ -134,7 +144,7 @@ LLM_LIBRARY = [
         "turboquant": True,
         "n_ctx": 8192,
         "n_gpu_layers": 42,
-        "description": "Higher-quality refiner (google/gemma-4-E4B-it). Unsloth Dynamic 4-bit; default.",
+        "description": "Higher-quality refiner (google/gemma-4-E4B-it). Unsloth Dynamic 4-bit.",
     },
     {
         "name": "Gemma 4 E2B IT (TurboQuant)",
@@ -181,11 +191,13 @@ def migrate_refiner_display_name(name: str | None) -> str:
 def refiner_gguf_min_complete_bytes(file_name: str) -> int:
     """Minimum on-disk bytes to treat a refiner .gguf as complete (not a partial download).
 
-    Thresholds sit safely below current Unsloth GGUF sizes on Hugging Face so minor
-    revisions still pass; unknown filenames keep a 256 MiB floor to reject empty stubs.
+    Thresholds sit safely below current Hub GGUF sizes so minor revisions still pass;
+    unknown filenames keep a 256 MiB floor to reject empty stubs.
     """
     key = str(file_name).replace("\\", "/").rsplit("/", 1)[-1].lower()
     gib = 1024**3
+    if key == "gemma-4-e4b_q4_0-it.gguf":
+        return int(4.6 * gib)  # Google QAT catalog ~5.2 GB
     if key == "gemma-4-e2b-it-ud-q4_k_xl.gguf":
         return int(2.7 * gib)  # catalog ~2.97 GiB
     if key == "gemma-4-e4b-it-ud-q4_k_xl.gguf":
@@ -204,7 +216,7 @@ DEFAULT_ASR = "Qwen-ASR v3 1.7B"
 DEFAULT_ASR_ENGLISH = "Distil-Whisper Large v3.5 (English)"
 # Folder id under models/whisper-<id> and config.json "whisper_model" (keep in sync with ASR_LIBRARY entry).
 DEFAULT_ASR_WHISPER_MODEL = "qwen3-asr-1.7b"
-DEFAULT_LLM = "Gemma 4 E4B IT (TurboQuant)"
+DEFAULT_LLM = "Gemma 4 E4B IT (Google QAT Q4_0)"
 
 # --- Persona Lenses ---
 # These are the systematic instructions applied to each persona

@@ -1443,6 +1443,7 @@ class GrammarChecker:
                             n_ctx=n_ctx,
                             n_gpu_layers=n_gpu_layers,
                             n_batch=n_batch,
+                            n_ubatch=n_batch,  # one physical batch per prompt (see n_batch note)
                             verbose=use_verbose,
                             n_threads=min(4, os.cpu_count() // 2) if os.cpu_count() else 4,
                         )
@@ -1481,10 +1482,16 @@ class GrammarChecker:
                 # TurboQuant profile lowers context defaults to reduce VRAM pressure.
                 default_n_ctx = 3072 if turboquant else 4096
                 n_ctx = int(self.profile.get("n_ctx", default_n_ctx))
-                # n_batch=256 is a poison value for Gemma 4 UD GGUFs on llama-cpp-python 0.3.20:
-                # prompt chunks of exactly 256 tokens degrade the distribution into endless
-                # <unused24> spam (128/512/1024 are all fine). Keep n_batch off 256 at all times.
-                n_batch = 512
+                # Gemma 4 on llama-cpp-python 0.3.20 intermittently degenerates (<unused*> /
+                # empty tokens) when a prompt is evaluated in several ubatches: n_batch=256 always,
+                # 512/1024 in roughly 1 of 4-6 processes (measured 2026-12). The refiner prompt is
+                # ~1.8k tokens, so the profile's n_batch (2048 for Gemma 4) evaluates it in ONE
+                # ubatch: 12/12 clean eval runs under CPU load, and faster prefill. Costs ~1.7 GB
+                # more VRAM than 512, so only used on cards with >= 11.5 GB. Never use 256.
+                n_batch = int(self.profile.get("n_batch") or 512)
+                _nb_env = (os.environ.get("PRIVOX_REFINER_N_BATCH") or "").strip()
+                if _nb_env.isdigit() and int(_nb_env) not in (0, 256):
+                    n_batch = int(_nb_env)  # e.g. 512 to free ~1.7 GB VRAM when the GPU is shared
     
                 gpu_mem_gb = cuda_device_total_memory_gib(0) if is_gpu else 0.0
     
@@ -1492,8 +1499,8 @@ class GrammarChecker:
                 if is_gpu and gpu_mem_gb:
                     if gpu_mem_gb <= 8.5:
                         n_batch = min(n_batch, 128) # Safety cap for low-end cards
-                    elif gpu_mem_gb <= 12.5:
-                        n_batch = min(n_batch, 512) # High-speed batching for 4070/4070Ti
+                    elif gpu_mem_gb < 11.5:
+                        n_batch = min(n_batch, 512) # 10 GB class: keep the large-ubatch buffers off
     
                 # Bounded offload counts for stability; allow full offload for high-end cards.
                 if is_gpu:
@@ -2010,6 +2017,8 @@ class GrammarChecker:
                     stop_tokens = ["<|im_end|>"]
                 elif prompt_type == "gemma":
                     stop_tokens = ["<end_of_turn>"]
+                elif prompt_type == "gemma4":
+                    stop_tokens = ["<turn|>"]
                 else:
                     stop_tokens = ["<|eot_id|>"]
 
@@ -2021,8 +2030,18 @@ class GrammarChecker:
                             f"<|im_start|>user\n{uc}<|im_end|>\n"
                             "<|im_start|>assistant\n<refined>"
                         )
+                    if prompt_type == "gemma4":
+                        # Gemma 4 chat format (from the GGUF's chat_template): real <|turn> /
+                        # <turn|> special tokens and a native system role. The Gemma 3 markers
+                        # below are NOT special tokens in Gemma 4's vocab -- each tokenizes as
+                        # 7 plain-text pieces, so the model never saw a real chat turn.
+                        return (
+                            f"<|turn>system\n{system_prompt.strip()}<turn|>\n"
+                            f"<|turn>user\n{uc.strip()}<turn|>\n"
+                            "<|turn>model\n<refined>"
+                        )
                     if prompt_type == "gemma":
-                        # Gemma has no system role; fold system prompt into the user turn.
+                        # Gemma 3 format (no system role; fold system prompt into the user turn).
                         return (
                             f"<start_of_turn>user\n{system_prompt}\n\n{uc}<end_of_turn>\n"
                             "<start_of_turn>model\n<refined>"
@@ -2175,7 +2194,7 @@ class GrammarChecker:
 
     # Gemma chat templates may emit turn delimiters inside or instead of <refined>…</refined> body.
     _GEMMA_TURN_MARKUP_RE = re.compile(
-        r"<\s*/?\s*start_of_turn\s*>|<\s*/?\s*end_of_turn\s*>",
+        r"<\s*/?\s*start_of_turn\s*>|<\s*/?\s*end_of_turn\s*>|<\|turn>|<turn\|>",
         re.IGNORECASE,
     )
 
@@ -3767,6 +3786,7 @@ class VoiceInputApp:
                         "turboquant": p.get("turboquant", False),
                         "n_ctx": p.get("n_ctx"),
                         "n_gpu_layers": p.get("n_gpu_layers"),
+                        "n_batch": p.get("n_batch"),
                     }
                     # REMOVED recursive usage tracking here
                     break
@@ -3786,6 +3806,7 @@ class VoiceInputApp:
                     "turboquant": fallback.get("turboquant", False),
                     "n_ctx": fallback.get("n_ctx"),
                     "n_gpu_layers": fallback.get("n_gpu_layers"),
+                    "n_batch": fallback.get("n_batch"),
                 }
             
             if hasattr(self, 'grammar_checker'):

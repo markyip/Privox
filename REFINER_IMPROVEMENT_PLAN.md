@@ -117,6 +117,27 @@ Diagnostic env toggles added along the way: `PRIVOX_REFINER_RESET_CTX=1` (force 
 prompt re-eval per call — tested, does NOT fix the bad mode, confirming the KV prefix
 cache is innocent) and `PRIVOX_REFINER_SWA_FULL=1` (llama.cpp full-size SWA cache).
 
+### 6. Echo / degeneracy root causes (2026-12) ✅
+The "per-process echo mode" was three configuration bugs, found by reproducing it under CPU
+load (a busy CPU made it far more frequent: one full run fell to 17/28):
+- **Wrong chat template.** Gemma 4 uses `<|turn>role ... <turn|>` special tokens and has a
+  system role. The prompt used Gemma 3's `<start_of_turn>`/`<end_of_turn>`, which Gemma 4
+  tokenizes as 7 plain-text pieces each, so the model never saw a real chat turn. New
+  `prompt_type: "gemma4"`.
+- **Block 0 on the CPU.** `n_gpu_layers: 42` offloads the output layer + 41 of 42 blocks
+  ("offloaded 42/43 layers"), leaving one block on the CPU. Now 43.
+- **Multi-ubatch prompt eval.** Not only n_batch=256: 512 and 1024 also degenerate
+  (`<unused*>` / empty tokens until max_tokens) in roughly 1 of 4-6 processes. The ~1.8k-token
+  prompt now runs as one ubatch (`n_batch = n_ubatch = 2048`, cards >= 11.5 GB; ~+1.7 GB VRAM,
+  override with `PRIVOX_REFINER_N_BATCH`).
+
+Result: 28/28 in 3 idle + 8 CPU-loaded full runs (was failing 3 of 4 loaded runs), median
+0.35 s -> 0.28 s. Also added: early abort on runaway generation (32 empty tokens in a row,
+whitespace-only, or past the hallucination guard's length) -- the old ~11 s Concise stall.
+Tried and rejected: llama-cpp-python 0.3.38 (no fix, new grammar regression), flash attention,
+disabling CUDA graphs, n_threads=1, deterministic KV-prefix snapshots, recomputing the prefix on
+retry.
+
 ## Planned / remaining
 
 ### Prompt slimming after ITN offload
@@ -125,7 +146,7 @@ redundant with the deterministic pass; trimming them shrinks prefill further. Do
 as its own measured step — rules also steer cases the ITN tables don't cover yet
 (en spoken dates/times, uncovered locales).
 
-### Known open issue: en_tone_concise runaway (~10 s)
+### ~~Known open issue: en_tone_concise runaway (~10 s)~~ fixed, see section 6
 With Concise tone (temp 0.0) one eval case intermittently generates to max_tokens and
 gets discarded by the hallucination guard, then rescued by the echo-retry. Root cause
 not yet found (pre-dates all changes; visible in the first baseline run). Candidates:

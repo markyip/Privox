@@ -1788,7 +1788,8 @@ class GrammarChecker:
         return len(head) >= 300 and (n * 11) > len(head) * 0.25
 
     def _run_prefilled_completion(
-        self, prompt: str, max_tokens: int, stop_tokens, temperature: float = 0.3
+        self, prompt: str, max_tokens: int, stop_tokens, temperature: float = 0.3,
+        max_chars: int | None = None,
     ) -> tuple[str, bool]:
         """Run a chat-template prompt whose assistant turn is prefilled with '<refined>'.
 
@@ -1797,6 +1798,10 @@ class GrammarChecker:
         at '</refined>'. Tokenizes explicitly with add_bos + special so raw prompts get the
         same BOS/special handling as the chat path (raw string prompts skip BOS on Gemma
         and can emit <unused*> spam).
+        max_chars: abort once the body grows past this many characters. Callers pass the
+        hallucination guard's explosion limit, so a runaway that _validate_output would
+        discard anyway stops early instead of generating to max_tokens (seen as ~10 s
+        Concise-tone stalls).
         Returns (body_text, degenerate).
         """
         stop_list = list(stop_tokens) if isinstance(stop_tokens, (list, tuple)) else (
@@ -1831,6 +1836,7 @@ class GrammarChecker:
         )
 
         parts: list[str] = []
+        empty_streak = 0
         start_t = time.time()
         input_len = len(prompt)
         try:
@@ -1839,6 +1845,18 @@ class GrammarChecker:
                 piece = out["choices"][0]["text"] or ""
                 if piece:
                     parts.append(piece)
+                    empty_streak = 0
+                else:
+                    # Bad-process mode: tokens that detokenize to nothing (special/unused ids)
+                    # until max_tokens -- measured 10.7 s for an "empty" body. A real body never
+                    # produces dozens of consecutive empty pieces.
+                    empty_streak += 1
+                    if empty_streak >= 32:
+                        log_transcription(
+                            f" Refiner: early-abort, {empty_streak} empty tokens in a row "
+                            f"after {time.time() - start_t:.2f}s."
+                        )
+                        return "", True
                 acc = "".join(parts)
                 # Time guard: bail if generation stalls far beyond expectation.
                 if time.time() - start_t > 20.0 and len(acc) > input_len:
@@ -1846,6 +1864,19 @@ class GrammarChecker:
                     break
                 if self._is_gemma_unused_degeneracy(acc):
                     log_transcription(" Refiner: early-abort on <unused*> degeneracy.")
+                    return "", True
+                if len(acc) > 48 and not acc.strip():
+                    # Bad-process mode: the model emits only whitespace/newlines until
+                    # max_tokens (~10 s), which the caller then sees as an empty body.
+                    log_transcription(
+                        f" Refiner: early-abort on whitespace-only output after {time.time() - start_t:.2f}s."
+                    )
+                    return "", True
+                if max_chars is not None and len(acc) > max_chars:
+                    log_transcription(
+                        f" Refiner: early-abort, output passed {max_chars} chars "
+                        f"after {time.time() - start_t:.2f}s (runaway)."
+                    )
                     return "", True
         except Exception as e:
             log_print(f"Refiner completion failed: {e}")
@@ -2011,6 +2042,8 @@ class GrammarChecker:
                 word_n = len(clean_text.split())
                 input_tokens_est = max(char_n // 2, word_n * 3, char_n // 4 + 200)
                 max_tokens = min(8192, max(256, int(char_n * 1.3) + 512, input_tokens_est * 3))
+                # Same explosion limit _validate_output enforces; anything longer is discarded.
+                max_body_chars = max(200, char_n * 5)
 
                 if prompt_type == "t5":
                     output = self.model(prompt, stream=False, max_tokens=max_tokens, stop=stop_tokens,
@@ -2019,7 +2052,8 @@ class GrammarChecker:
                     return _finalize_refiner_text(raw_response, self.use_simplified_chinese_output)
 
                 raw_response, degenerate = self._run_prefilled_completion(
-                    prompt, max_tokens, stop_tokens, temperature=tone_temp
+                    prompt, max_tokens, stop_tokens, temperature=tone_temp,
+                    max_chars=max_body_chars,
                 )
                 if degenerate:
                     # Do not return yet — fall through with the transcript so the
@@ -2081,6 +2115,7 @@ class GrammarChecker:
                     raw_retry, deg_retry = self._run_prefilled_completion(
                         _assemble_prompt(retry_uc), max_tokens, stop_tokens,
                         temperature=max(tone_temp, 0.5),
+                        max_chars=max_body_chars,
                     )
                     if not deg_retry and raw_retry:
                         cand = re.sub(r"<\s*/?\s*refined\s*>", "", raw_retry, flags=re.IGNORECASE)

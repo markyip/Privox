@@ -241,6 +241,43 @@
       "expected": "Ich glaube, wir sollten das Meeting auf Montag verschieben.",
       "must_include": ["(?i)montag"],
       "must_exclude": ["(?i)ähm", "(?i)\\bmonday\\b"]
+    },
+    {
+      "id": "en_code_concise_default",
+      "description": "Code Expert + Concise (a common daily setting): compress without losing identifiers or inventing.",
+      "language": "en",
+      "language_prob": 0.95,
+      "persona": "Code Expert",
+      "tone": "Concise",
+      "transcript": "um okay so basically the login endpoint is returning a five hundred error because the redis cache key expires before the jwt token gets refreshed so we should probably bump the ttl to like thirty minutes",
+      "must_include": ["(?i)redis", "JWT", "(?i)TTL", "500", "(?i)30|thirty"],
+      "must_exclude": ["(?i)\\bum\\b", "(?i)note:", "(?i)here is"],
+      "max_length_ratio": 1.1
+    },
+    {
+      "id": "en_code_concise_custom_prompt",
+      "description": "Code Expert + Concise with Mark's custom markdown-summary prompt: keep facts, no meta commentary.",
+      "language": "en",
+      "language_prob": 0.95,
+      "persona": "Code Expert",
+      "tone": "Concise",
+      "custom_prompt": "Convert this technical speech into a concise summary. Use markdown where helpful to highlight key terms, functions, or snippets.",
+      "transcript": "so the build is failing on windows because the path to the llama cpp wheel has a space in it and cmake doesn't quote it, I think we need to wrap the variable in quotes in the install script",
+      "must_include": ["(?i)windows", "(?i)cmake", "(?i)quot", "(?i)space"],
+      "must_exclude": ["(?i)note:", "(?i)here is", "(?i)summary:"],
+      "max_length_ratio": 1.2
+    },
+    {
+      "id": "mix_yue_en_code_concise",
+      "description": "Code Expert + Concise on Cantonese/English tech code-mix: keep English terms and Cantonese.",
+      "language": "yue",
+      "language_prob": 0.8,
+      "persona": "Code Expert",
+      "tone": "Concise",
+      "transcript": "呃我哋個API endpoint成日timeout，我覺得要check吓個database connection pool係咪太細",
+      "must_include": ["API", "(?i)timeout", "(?i)database|connection pool"],
+      "must_exclude": ["^呃", "(?i)note"],
+      "max_length_ratio": 1.3
     }
   ]
 }

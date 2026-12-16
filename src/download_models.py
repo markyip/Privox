@@ -1504,6 +1504,15 @@ def main(log_callback=None, progress_callback=None):
 
                             last_log = now
 
+            if total > 0 and downloaded != total:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+                raise IOError(
+                    f"Truncated download for {filename}: got {downloaded} of {total} bytes"
+                )
+
             os.replace(tmp_path, out_path)
 
 

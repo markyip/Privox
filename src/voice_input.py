@@ -185,6 +185,16 @@ def setup_logging():
         "yes",
         "on",
     )
+    # Opt-in escape hatch: force a real log file even in a frozen/packaged launch, for
+    # troubleshooting builds where the packaged app fails silently (no privox_app.log normally
+    # written outside dev, by design, for privacy). Set PRIVOX_DEBUG_LOG=1 in the environment
+    # before launching to enable; normal packaged launches are unaffected.
+    force_debug_log = (os.environ.get("PRIVOX_DEBUG_LOG") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
     # Dev: log file under project / exe folder. Packaged exe: no log file (NullHandler only).
     # The inference worker writes to its own file so the two processes never fight over rotation.
@@ -194,7 +204,7 @@ def setup_logging():
     log_format = "%(asctime)s.%(msecs)03d - %(levelname)s - %(message)s"
     log_datefmt = "%Y-%m-%d %H:%M:%S"
 
-    if is_frozen or is_packaged_launch:
+    if (is_frozen or is_packaged_launch) and not force_debug_log:
         _handlers: list[logging.Handler] = [logging.NullHandler()]
     else:
         _handlers = [RotatingFileHandler(log_file, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")]
@@ -311,7 +321,7 @@ def setup_logging():
         def flush(self):
             pass
 
-    if not (is_frozen or is_packaged_launch):
+    if force_debug_log or not (is_frozen or is_packaged_launch):
         sys.stdout = LoggerWriter(logging.info)
         sys.stderr = LoggerWriter(logging.error)
 
@@ -324,7 +334,14 @@ logging.getLogger("huggingface_hub").setLevel(logging.WARNING)
 setup_logging()
 
 def log_print(msg, **kwargs):
-    """Dev: print → LoggerWriter → logging + log file. Packaged exe: no log file and no stdout capture."""
+    """Dev: print → LoggerWriter → logging + log file. Packaged exe: no log file and no stdout capture.
+
+    PRIVOX_DEBUG_LOG=1 overrides both the frozen and packaged-launch cases, for troubleshooting
+    builds where the packaged app fails silently.
+    """
+    if (os.environ.get("PRIVOX_DEBUG_LOG") or "").strip().lower() in ("1", "true", "yes", "on"):
+        print(msg, **kwargs)
+        return
     if getattr(sys, "frozen", False):
         return
     if (os.environ.get("PRIVOX_PACKAGED_LAUNCH") or "").strip().lower() in ("1", "true", "yes", "on"):
@@ -499,6 +516,68 @@ _EN_SPOKEN_SPACE_RUN_RE = re.compile(
     rf"(?<![\w])(?P<body>(?:{_EN_SMALL_ALT})(?:\s+(?:{_EN_SMALL_ALT})){{2,}})(?!\w)",
     re.IGNORECASE,
 )
+
+
+def _collapse_duplicated_transcript(text: str) -> str:
+    """Collapse whole/half duplicates that long ASR/refiner runs sometimes emit.
+
+    Typical failure: the same paragraph (or near-identical half) appears twice back-to-back,
+    often after hard audio chunking or LLM echo of the full transcript.
+    """
+    if not text:
+        return text
+    t = text.strip()
+    if len(t) < 40:
+        return t
+
+    def _ws(s: str) -> str:
+        return " ".join(s.split())
+
+    n = _ws(t)
+    if len(n) >= 40:
+        mid = len(n) // 2
+        window = min(80, max(20, mid // 5))
+        for split_at in range(mid - window, mid + window + 1):
+            if split_at <= 0 or split_at >= len(n):
+                continue
+            # Prefer splits on whitespace so we do not cut mid-token.
+            if n[split_at - 1] != " " and (split_at < len(n) and n[split_at] != " "):
+                continue
+            left, right = n[:split_at].strip(), n[split_at:].strip()
+            if len(left) < 20 or len(right) < 20:
+                continue
+            if left == right:
+                return left
+            # Near-duplicate halves (minor punctuation / filler drift).
+            if abs(len(left) - len(right)) <= max(8, len(left) // 20):
+                a, b = left.lower(), right.lower()
+                if a == b:
+                    return left
+                shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+                if shorter and longer.startswith(shorter) and len(shorter) / len(longer) >= 0.92:
+                    return left if len(left) <= len(right) else right
+
+    paras = [p.strip() for p in re.split(r"\n\s*\n+", t) if p.strip()]
+    if len(paras) >= 2 and len(paras) % 2 == 0:
+        half = len(paras) // 2
+        if paras[:half] == paras[half:]:
+            return "\n\n".join(paras[:half])
+
+    # Adjacent identical sentences (Latin or CJK punctuation).
+    parts = re.split(r"(?<=[.!?。！？])\s+", t)
+    if len(parts) >= 2:
+        out: list[str] = []
+        for p in parts:
+            p = p.strip()
+            if not p:
+                continue
+            if out and _ws(out[-1]).lower() == _ws(p).lower() and len(p) >= 12:
+                continue
+            out.append(p)
+        if len(out) < len([x for x in parts if x.strip()]):
+            return " ".join(out)
+
+    return t
 
 
 def _convert_english_spoken_digit_lists(text: str) -> str:
@@ -697,6 +776,7 @@ def _finalize_refiner_text(text: str | None, use_simplified_zh: bool) -> str:
     if text is None:
         return ""
     cleaned = _remove_spoken_fillers(str(text))
+    cleaned = _collapse_duplicated_transcript(cleaned)
     t = _convert_english_spoken_digit_lists(cleaned)
     t = _convert_cjk_spoken_numbers(t)
     t = _convert_ko_spoken_numbers(t)
@@ -1093,6 +1173,23 @@ def _infer_language_from_transcript(text: str) -> tuple[str | None, float]:
     return None, 0.0
 
 
+# Display names for the translate-hotkey feature's prompt phrasing. Only needs to cover
+# languages _infer_language_from_transcript()/ASR LID can actually return; falls back to the
+# raw code for anything else (e.g. a user-edited translate_lang_pair with an unlisted code).
+_LANG_DISPLAY_NAMES = {
+    "zh": "Chinese",
+    "en": "English",
+    "ja": "Japanese",
+    "ko": "Korean",
+}
+
+
+def _lang_display_name(code: str | None) -> str:
+    if not code:
+        return "the target language"
+    return _LANG_DISPLAY_NAMES.get(code.lower(), code)
+
+
 def _build_faster_whisper_transcribe_kwargs(audio_data) -> dict:
     """Build faster-whisper transcribe() kwargs (shared by in-process and worker inference)."""
     _asr_kw: dict = dict(
@@ -1192,6 +1289,7 @@ class GrammarChecker:
         self.custom_dictionary = custom_dictionary or []
         self.custom_prompts = custom_prompts or {}
         self.loading_error = None
+        self.is_downloading = False  # True only while fetching bytes over the network (not local/VRAM load)
         self.command_prompt = command_prompt
         self.character = character or "Writing Assistant"
         self.tone = tone or "Natural"
@@ -1246,12 +1344,16 @@ class GrammarChecker:
                         local_dir = os.path.join(BASE_DIR, "models")
                         if not os.path.exists(local_dir):
                             os.makedirs(local_dir, exist_ok=True)
-                        
-                        model_path = hf_hub_download(
-                            repo_id=repo_id, 
-                            filename=file_name,
-                            local_dir=local_dir
-                        )
+
+                        self.is_downloading = True
+                        try:
+                            model_path = hf_hub_download(
+                                repo_id=repo_id,
+                                filename=file_name,
+                                local_dir=local_dir
+                            )
+                        finally:
+                            self.is_downloading = False
                         log_print(f"Download complete: {model_path}")
                     
                     # Verify file integrity
@@ -1465,16 +1567,30 @@ class GrammarChecker:
                         return True
     
                     # Model file exists and full offload fallback exhausted, but backend still cannot parse/open it.
-                    # Avoid repeating the same sequence; provide an actionable compatibility hint.
+                    # Most common real-world cause is a corrupt-but-full-length download (the size-only
+                    # completeness check can't detect mid-file corruption); a genuine runtime/format
+                    # incompatibility is possible but rarer. Quarantine the file and retry once so a
+                    # fresh download can self-heal instead of failing identically on every launch.
                     if "failed to load model from file" in (last_init_error_text or "").lower():
                         self.loading_error = (
-                            "Model file format appears incompatible with current llama-cpp-python runtime. "
-                            "Please update llama-cpp-python and retry."
+                            "Refiner model file could not be loaded (likely corrupt/incomplete download, "
+                            "or an incompatible llama-cpp-python runtime). Quarantining and retrying with a "
+                            "fresh download."
                         )
                         log_print(
-                            "Model init failed due to file/runtime compatibility (not VRAM offload). "
-                            "Skipping repeated retries."
+                            "Model init failed due to file/runtime compatibility (not VRAM offload): "
+                            f"{last_init_error_text}"
                         )
+                        if os.path.exists(model_path):
+                            try:
+                                if os.path.exists(model_path + ".bak"):
+                                    os.remove(model_path + ".bak")
+                                os.rename(model_path, model_path + ".bak")
+                                log_print(f"Quarantined unreadable model file: {model_path}.bak")
+                            except OSError as rename_err:
+                                log_print(f"Could not quarantine unreadable model file: {rename_err}")
+                        if attempts < 2:
+                            return self.load_model(attempts=attempts + 1)
                         return False
     
                     # Could be OOM fallback exhaustion or a genuinely bad model file.
@@ -1740,7 +1856,9 @@ class GrammarChecker:
             return "", True
         return text, False
 
-    def correct(self, text, is_command=False, language=None, language_prob=0.0):
+    def correct(self, text, is_command=False, language=None, language_prob=0.0, translate_pair=None):
+        """translate_pair: optional (lang_a, lang_b) code pair — speak lang_a, get lang_b back
+        (and vice versa). Any other detected language defaults to translating into lang_b."""
         with self.lock:
             # 1. Pre-processing Guardrail: Skip LLM for very short or empty inputs
             # (Unless it's a known keyword in the custom dictionary)
@@ -1748,7 +1866,14 @@ class GrammarChecker:
             if not self.model or not clean_text:
                 return _finalize_refiner_text(text, self.use_simplified_chinese_output)
                 
-            if len(clean_text) < 8 and clean_text.lower() not in [d.lower() for d in self.custom_dictionary]:
+            # Translate mode still needs to run the LLM on short input — a single word or short
+            # greeting is a completely normal, meaningful thing to translate, unlike a grammar
+            # refine pass which genuinely has nothing useful to do below this length.
+            if (
+                len(clean_text) < 8
+                and not translate_pair
+                and clean_text.lower() not in [d.lower() for d in self.custom_dictionary]
+            ):
                 log_transcription(f" [Short Input Skip] Input too short ({len(clean_text)} chars). Mirroring.")
                 return _finalize_refiner_text(text, self.use_simplified_chinese_output)
 
@@ -1773,11 +1898,31 @@ class GrammarChecker:
                     lang_effective = inf_lang
                     prob_effective = max(prob_effective, inf_prob)
                     log_transcription(f" Refiner language hint (script inference): {lang_effective} (p={prob_effective:.2f})")
-    
+
+            # Translate-hotkey mode: pick the OTHER language in the preset pair as the target.
+            # Any language outside the pair (inference failed, or a third language was spoken)
+            # falls back to translating into the pair's second entry.
+            translate_target_lang = None
+            if translate_pair and len(translate_pair) == 2:
+                lang_a, lang_b = translate_pair[0], translate_pair[1]
+                if lang_effective == lang_a:
+                    translate_target_lang = lang_b
+                elif lang_effective == lang_b:
+                    translate_target_lang = lang_a
+                else:
+                    translate_target_lang = lang_b
+                log_transcription(
+                    f" Translate mode: detected={lang_effective!r} pair={translate_pair} "
+                    f"-> target={translate_target_lang!r}"
+                )
+
             try:
                 prompt_type = self.profile.get("prompt_type", "llama")
-                tone_temp = 0.0 if is_command else models_config.TONE_TEMPERATURES.get(self.tone, 0.3)
-    
+                tone_temp = (
+                    0.0 if (is_command or translate_target_lang)
+                    else models_config.TONE_TEMPERATURES.get(self.tone, 0.3)
+                )
+
                 if is_command:
                     # Agent Mode
                     system_prompt = self.command_prompt or (
@@ -1785,6 +1930,19 @@ class GrammarChecker:
                         "Output ONLY the result inside <refined> and </refined> tags. Do not chat."
                     )
                     user_content = text
+                elif translate_target_lang:
+                    # Translate Mode: bypass the normal refiner (which is instructed elsewhere
+                    # to NEVER translate) with a dedicated, self-contained translation prompt.
+                    tgt_name = _lang_display_name(translate_target_lang)
+                    system_prompt = (
+                        f"You are a professional interpreter. Translate the user's spoken transcript "
+                        f"into fluent, natural {tgt_name}. Preserve the speaker's meaning, tone, and "
+                        "intent; silently fix ASR mistakes, filler words, and disfluencies as part of "
+                        "producing a clean translation rather than translating them literally. Output "
+                        "ONLY the translation inside <refined> and </refined> tags. Do not add "
+                        "commentary, notes, or repeat the original transcript."
+                    )
+                    user_content = f"[Transcript]: {text}\nTranslation ({tgt_name}): "
                 else:
                     # Stability-ordered prompt: static rules + settings live in the system
                     # prompt (KV prefix-cache reusable); per-request directives + transcript
@@ -1907,12 +2065,19 @@ class GrammarChecker:
 
                 if not is_command and _echoed(result):
                     log_transcription(" Verbatim echo detected; retrying once with anti-echo nudge.")
-                    retry_uc = (
-                        f"{user_content}\n"
-                        "IMPORTANT: The transcript contains spoken-language disfluencies, casing, "
-                        "punctuation, or grammar that MUST be corrected per the CRITICAL RULES. "
-                        "Do NOT return the transcript verbatim."
-                    )
+                    if translate_target_lang:
+                        retry_uc = (
+                            f"{user_content}\n"
+                            f"IMPORTANT: Translate fully into {_lang_display_name(translate_target_lang)}. "
+                            "Do NOT return the original transcript verbatim or leave any part untranslated."
+                        )
+                    else:
+                        retry_uc = (
+                            f"{user_content}\n"
+                            "IMPORTANT: The transcript contains spoken-language disfluencies, casing, "
+                            "punctuation, or grammar that MUST be corrected per the CRITICAL RULES. "
+                            "Do NOT return the transcript verbatim."
+                        )
                     raw_retry, deg_retry = self._run_prefilled_completion(
                         _assemble_prompt(retry_uc), max_tokens, stop_tokens,
                         temperature=max(tone_temp, 0.5),
@@ -2087,6 +2252,14 @@ class GrammarChecker:
                 if words[i:i+3] == words[i+3:i+6]:
                     log_transcription(f" [Hallucination Guard] Phrase repetition detected. Returning original.")
                     return original
+
+        # Check 5b: Whole-transcript duplication (common on long dictation)
+        collapsed = _collapse_duplicated_transcript(refined)
+        if collapsed != refined and len(collapsed) < max(40, int(ref_len * 0.7)):
+            log_transcription(
+                f" [Hallucination Guard] Collapsed duplicated transcript ({ref_len} -> {len(collapsed)} chars)."
+            )
+            return collapsed
 
         return refined
 
@@ -2280,7 +2453,9 @@ class VoiceInputApp:
         self.running = True
         self.stream = None
         self.mic_active = False
-        
+        self._input_device_name = None  # default input device name at last (re)open; watchdog compares against this
+        self._last_mic_watchdog_time = 0.0
+
         self.models_ready = False
         self.loading_status = "Initializing..."
         self.ui_state = "LOADING"
@@ -2352,11 +2527,27 @@ class VoiceInputApp:
         self.settings_process = None
         self.last_toggle_time = 0 # Hotkey de-bounce timer
         self._hotkey_primary_down = False  # True while primary key held; blocks OS key-repeat (phantom stop→start)
+        # Serializes the debounce check + toggle_hotkey() call. Without this, two keyboard hook
+        # threads (e.g. a leaked listener from a watchdog restart around idle/wake) can both pass
+        # the debounce check for the same physical key event and call toggle_hotkey() concurrently,
+        # producing a stop-then-immediate-restart (recording "twice" from one keypress).
+        self._hotkey_toggle_lock = threading.Lock()
         self.last_config_reload_time = 0 # Cooldown for config polling
         self._last_prefs_hash = None # Hash-based change detection
         self._last_prefs_poll_mono = 0.0  # throttle prefs hot-reload (mic still fills queue when not listening)
         self._last_listener_watchdog_time = 0.0 # watchdog for keyboard listener
         self._hf_repo_verify_cache = {}  # repo_id -> (monotonic_ts, ok: bool); avoids HF spam on reload
+
+        # Alternate "Translate" hotkey (optional; empty string = disabled). Pressing it and
+        # speaking one language of translate_lang_pair pastes a translation into the other
+        # (e.g. speak English -> paste Chinese, speak Chinese -> paste English); any other
+        # detected language falls back to translating into the pair's second entry.
+        self.translate_hotkey_str = ""
+        self.translate_target_mods = set()
+        self.translate_target_key = ""
+        self._translate_hotkey_primary_down = False
+        self.translate_lang_pair = ("zh", "en")
+        self.is_translate_session = False  # which mode the in-flight recording was started in
 
         # Load Config (FINAL STEP of init to prevent overwriting by defaults)
         self.load_config()
@@ -2368,6 +2559,7 @@ class VoiceInputApp:
         self._worker = None
         self._worker_lock = threading.Lock()
         self._worker_ready = False  # True once the worker reports models loaded
+        self._worker_downloading = False  # True while the worker reports an active network model download
         self._worker_load_thread = None  # single-flight background load after idle wake
         self._worker_load_lock = threading.Lock()
         self._warm_respawn_in_progress = False
@@ -3385,7 +3577,29 @@ class VoiceInputApp:
             self.target_mods = set([p for p in parts if p in ["ctrl", "shift", "alt"]])
             self.target_key = parts[-1] if parts else "f8"
             log_print(f"Parsed Hotkey: Mods={self.target_mods}, Key={self.target_key}")
-            
+
+            # Translate hotkey is optional (empty string = feature disabled) — unlike the main
+            # hotkey it never falls back to a default, so clearing it in prefs turns it off.
+            new_translate_hotkey_str = (prefs.get("translate_hotkey") or "").strip().lower()
+            self.translate_hotkey_str = new_translate_hotkey_str
+            if new_translate_hotkey_str:
+                t_parts = [p.strip() for p in new_translate_hotkey_str.split('+')]
+                self.translate_target_mods = set([p for p in t_parts if p in ["ctrl", "shift", "alt"]])
+                self.translate_target_key = t_parts[-1] if t_parts else ""
+                log_print(
+                    f"Parsed Translate Hotkey: Mods={self.translate_target_mods}, "
+                    f"Key={self.translate_target_key}"
+                )
+            else:
+                self.translate_target_mods = set()
+                self.translate_target_key = ""
+
+            _pair_raw = (prefs.get("translate_lang_pair") or "").strip()
+            if _pair_raw:
+                _pair_parts = [p.strip() for p in _pair_raw.split(",") if p.strip()]
+                if len(_pair_parts) == 2:
+                    self.translate_lang_pair = (_pair_parts[0], _pair_parts[1])
+
             # UPDATE HOTKEY IN-PLACE (No listener restart)
             if hotkey_changed:
                 log_print(f"Hotkey changed ({getattr(self, 'hotkey_str_old', 'None')} -> {self.hotkey_str}). Updating in-place...")
@@ -4060,7 +4274,7 @@ class VoiceInputApp:
             val = mod_map[key]
             self.active_mods.add(val)
             # If the modifier itself is the target key (e.g. just Ctrl+Shift), don't return
-            if val != self.target_key:
+            if val != self.target_key and val != self.translate_target_key:
                 return
 
         key_name = self._listener_key_token(key)
@@ -4068,33 +4282,64 @@ class VoiceInputApp:
         if _settings_hotkey_capture_active():
             return
 
-        # 3. Check Match
+        # 3. Check Match. Main hotkey and translate hotkey share the same lock/debounce timer so
+        # only one toggle can ever be in flight across either key at once.
         if key_name == self.target_key:
-            # OS key-repeat sends repeated key-down without key-up; first down toggles, repeats must not.
-            # However, if we missed a release event (e.g. during high CPU load), reset the state.
-            if self._hotkey_primary_down:
-                if sys.platform == 'win32':
-                    k_vk = getattr(key, 'vk', None)
-                    # If pynput thinks it's down, but the OS says it's physically UP, reset.
-                    if k_vk and not (ctypes.windll.user32.GetAsyncKeyState(k_vk) & 0x8000):
-                        log_print(f" [Hotkey Diagnostic] Detected missed release for '{key_name}'. Resetting state.")
-                        self._hotkey_primary_down = False
+            # Serialize the whole debounce-check-then-toggle sequence. If a second keyboard hook
+            # thread is ever alive at the same time (e.g. a leaked listener around an idle-wake
+            # watchdog restart), both threads deliver the same physical key event; without a lock
+            # they can each pass the checks below and call toggle_hotkey() concurrently, which stops
+            # a recording and immediately restarts a new one from a single keypress.
+            with self._hotkey_toggle_lock:
+                # OS key-repeat sends repeated key-down without key-up; first down toggles, repeats must not.
+                # However, if we missed a release event (e.g. during high CPU load), reset the state.
+                if self._hotkey_primary_down:
+                    if sys.platform == 'win32':
+                        k_vk = getattr(key, 'vk', None)
+                        # If pynput thinks it's down, but the OS says it's physically UP, reset.
+                        if k_vk and not (ctypes.windll.user32.GetAsyncKeyState(k_vk) & 0x8000):
+                            log_print(f" [Hotkey Diagnostic] Detected missed release for '{key_name}'. Resetting state.")
+                            self._hotkey_primary_down = False
+                        else:
+                            return # Still physically held down (actual repeat)
                     else:
-                        return # Still physically held down (actual repeat)
-                else:
+                        return
+
+                if self.active_mods != self.target_mods:
+                    log_print(f" [Hotkey Ignored] Key '{key_name}' pressed, but modifiers mismatch. Expected: {self.target_mods}, Actual: {self.active_mods}")
                     return
 
-            if self.active_mods != self.target_mods:
-                log_print(f" [Hotkey Ignored] Key '{key_name}' pressed, but modifiers mismatch. Expected: {self.target_mods}, Actual: {self.active_mods}")
-                return
+                now = time.time()
+                if now - self.last_toggle_time < 0.2:
+                    return
 
-            now = time.time()
-            if now - self.last_toggle_time < 0.2:
-                return
+                self._hotkey_primary_down = True
+                self.last_toggle_time = now
+                self.toggle_hotkey()
+        elif self.translate_target_key and key_name == self.translate_target_key:
+            with self._hotkey_toggle_lock:
+                if self._translate_hotkey_primary_down:
+                    if sys.platform == 'win32':
+                        k_vk = getattr(key, 'vk', None)
+                        if k_vk and not (ctypes.windll.user32.GetAsyncKeyState(k_vk) & 0x8000):
+                            log_print(f" [Hotkey Diagnostic] Detected missed release for '{key_name}'. Resetting state.")
+                            self._translate_hotkey_primary_down = False
+                        else:
+                            return # Still physically held down (actual repeat)
+                    else:
+                        return
 
-            self._hotkey_primary_down = True
-            self.last_toggle_time = now
-            self.toggle_hotkey()
+                if self.active_mods != self.translate_target_mods:
+                    log_print(f" [Translate Hotkey Ignored] Key '{key_name}' pressed, but modifiers mismatch. Expected: {self.translate_target_mods}, Actual: {self.active_mods}")
+                    return
+
+                now = time.time()
+                if now - self.last_toggle_time < 0.2:
+                    return
+
+                self._translate_hotkey_primary_down = True
+                self.last_toggle_time = now
+                self.toggle_hotkey(translate=True)
 
     def on_release(self, key):
         """Untrack modifiers."""
@@ -4111,6 +4356,8 @@ class VoiceInputApp:
         key_name = self._listener_key_token(key)
         if key_name == self.target_key:
             self._hotkey_primary_down = False
+        elif self.translate_target_key and key_name == self.translate_target_key:
+            self._translate_hotkey_primary_down = False
 
     def _cancel_paste_anchor_timer(self):
         t = getattr(self, "_paste_anchor_timer", None)
@@ -4148,6 +4395,20 @@ class VoiceInputApp:
         with self._paste_anchor_lock:
             h = self._paste_anchor_hwnd
         return int(h) if h else None
+
+    def _is_model_downloading(self) -> bool:
+        """True while a model is actively being fetched over the network (not a fast local/VRAM load).
+
+        Distinct from _heavy_model_load_in_progress / _worker_load_in_progress, which also cover the
+        much shorter local load — a fresh multi-GB download can run for minutes, so hotkey-triggered
+        recording should wait rather than start a session that then hangs at the transcribe step.
+        """
+        if _worker_isolation_enabled():
+            return bool(getattr(self, "_worker_downloading", False))
+        if getattr(self, "model_load_stage", "") == "loading_asr_hf_download":
+            return True
+        gc = getattr(self, "grammar_checker", None)
+        return bool(gc and getattr(gc, "is_downloading", False))
 
     def _models_loading_for_session(self) -> bool:
         """True while ASR/refiner are loading for the current wake (suppresses premature auto-stop)."""
@@ -4276,23 +4537,28 @@ class VoiceInputApp:
                 self._paste_anchor_timer.daemon = True
                 self._paste_anchor_timer.start()
             audio_segment = np.concatenate(self.audio_buffer).astype(np.float32, copy=False)
+            # Capture which mode this recording was started in — translate hotkey vs the normal
+            # one — before queuing, so it rides along with the audio through the whole pipeline.
+            translate_pair = self.translate_lang_pair if self.is_translate_session else None
             # Run transcription in a separate thread so we don't block the keyboard listener!
-            self._queue_transcribe(audio_segment, task_id)
+            self._queue_transcribe(audio_segment, task_id, translate_pair)
         else:
              self.update_status("READY")
-             
+
         self.audio_buffer = []
         self.last_activity_time = time.time()
 
-    def _queue_transcribe(self, audio_segment, task_id):
+    def _queue_transcribe(self, audio_segment, task_id, translate_pair=None):
         """Run one transcription at a time; keep only the newest pending recording."""
         with self._transcribe_state_lock:
             if self._transcribe_in_progress:
-                self._pending_transcribe = (audio_segment, task_id)
+                self._pending_transcribe = (audio_segment, task_id, translate_pair)
                 log_print("Transcription already running; queued latest recording and replaced older pending audio.")
                 return
             self._transcribe_in_progress = True
-        threading.Thread(target=self.transcribe, args=(audio_segment, task_id), daemon=True).start()
+        threading.Thread(
+            target=self.transcribe, args=(audio_segment, task_id, translate_pair), daemon=True
+        ).start()
 
     def _finish_transcribe_and_maybe_start_next(self):
         next_job = None
@@ -4303,8 +4569,10 @@ class VoiceInputApp:
             else:
                 self._transcribe_in_progress = False
         if next_job is not None:
-            audio_segment, task_id = next_job
-            threading.Thread(target=self.transcribe, args=(audio_segment, task_id), daemon=True).start()
+            audio_segment, task_id, translate_pair = next_job
+            threading.Thread(
+                target=self.transcribe, args=(audio_segment, task_id, translate_pair), daemon=True
+            ).start()
             return True
         return False
 
@@ -4372,10 +4640,12 @@ class VoiceInputApp:
                 self._worker_ready = False
                 return None
             pong = client.ping()
+            self._worker_downloading = bool(pong.get("downloading"))
             if pong.get("ready"):
                 if not self._worker_ready:
                     log_print("Worker is ready (models loaded).")
                 self._worker_ready = True
+                self._worker_downloading = False
                 self._refresh_tray_ready_state()
                 self._wake_timing_mark("worker-ready")
                 # Start the idle countdown from readiness, not from spawn, so a slow load
@@ -4467,7 +4737,7 @@ class VoiceInputApp:
         finally:
             self._warm_respawn_in_progress = False
 
-    def _transcribe_via_worker(self, audio_data, task_id):
+    def _transcribe_via_worker(self, audio_data, task_id, translate_pair=None):
         """Delegate ASR + refiner to the worker process, then paste in the main process."""
         if task_id is not None and task_id != getattr(self, "_transcribe_task_id", 0):
             log_transcription(" [Skip transcribe: superseded recording session]")
@@ -4490,6 +4760,7 @@ class VoiceInputApp:
             "task_id": task_id,
             "dtype": "float32",
             "sample_rate": SAMPLE_RATE,
+            "translate_pair": list(translate_pair) if translate_pair else None,
         }
         resp = client.request(header, audio.tobytes(), timeout=200.0)
         self._wake_timing_mark("transcribe-worker-response")
@@ -4527,12 +4798,59 @@ class VoiceInputApp:
             log_print(f"Typing Error: {e}")
             self.sound_manager.play_error()
 
-    def run_inference(self, audio_data, task_id=None):
+    def _qwen_transcribe_audio(self, audio_data) -> str:
+        """Run Qwen3-ASR on the full utterance (library handles long-audio split ≤20 min).
+
+        Do NOT hard-slice into short fixed windows here: naive 30s cuts caused mid-phrase
+        breaks and duplicated paragraphs when chunks were joined with spaces.
+        """
+        if cuda_is_available():
+            inner_model = getattr(self.asr_model, "model", None)
+            _has_device_map = bool(getattr(inner_model, "hf_device_map", None))
+            if not _has_device_map and inner_model is not None:
+                _dev_type = getattr(getattr(inner_model, "device", None), "type", "cpu")
+                if _dev_type != "cuda":
+                    inner_model.to("cuda")
+
+        audio_np = np.asarray(audio_data, dtype=np.float32).reshape(-1)
+        dur_s = float(len(audio_np)) / float(SAMPLE_RATE) if len(audio_np) else 0.0
+        # Scale timeout with utterance length; Qwen already energy-splits past ~20 min.
+        timeout_s = int(min(600, max(120, dur_s * 3.0 + 60.0)))
+        if dur_s > 35:
+            log_transcription(f"  Qwen3-ASR full-utterance decode ({dur_s:.1f}s audio, timeout={timeout_s}s)...")
+
+        def _qwen_gen():
+            with torch.no_grad():
+                return self.asr_model.transcribe(
+                    audio=(audio_np, SAMPLE_RATE),
+                    context="Transcript may mix English and Chinese; keep each language in its usual spelling.",
+                    language=None,
+                    return_time_stamps=False,
+                )
+
+        results = self._run_with_timeout(_qwen_gen, timeout_s=timeout_s, label="ASR transcribe")
+        raw_text = ""
+        if results and len(results) > 0:
+            r0 = results[0]
+            raw_text = r0.get("text", "") if isinstance(r0, dict) else getattr(r0, "text", str(r0))
+            raw_text = (raw_text or "").strip()
+        collapsed = _collapse_duplicated_transcript(raw_text)
+        if collapsed != raw_text:
+            log_transcription(
+                f" [ASR dedupe] Collapsed duplicated Qwen text ({len(raw_text)} -> {len(collapsed)} chars)"
+            )
+            raw_text = collapsed
+        return raw_text
+
+    def run_inference(self, audio_data, task_id=None, translate_pair=None):
         """Pure audio -> refined-text inference (ASR + refiner). No paste / tray side effects.
 
         Used by the inference worker process (privox_worker.py) and reusable in-process.
         NOTE: mirrors the inference half of transcribe(); keep the two in sync until the
         legacy in-process path is migrated to call this method directly.
+
+        translate_pair: optional (lang_a, lang_b) — when set, the refiner translates instead of
+        refining (speak lang_a -> paste lang_b, speak lang_b -> paste lang_a).
 
         Returns:
           {"ok": True, "raw_text": str, "final_text": str, "asr_time": float, "grammar_time": float}
@@ -4574,37 +4892,7 @@ class VoiceInputApp:
                 log_transcription(f" SenseVoice Result - Raw: '{raw_text}'")
 
             elif ASR_BACKEND == "qwen_asr":
-                if cuda_is_available():
-                    inner_model = getattr(self.asr_model, "model", None)
-                    _has_device_map = bool(getattr(inner_model, "hf_device_map", None))
-                    if not _has_device_map:
-                        _dev_type = getattr(getattr(inner_model, "device", None), "type", "cpu")
-                        if _dev_type != "cuda":
-                            inner_model.to("cuda")
-
-                CHUNK_SIZE = 30 * 16000
-                audio_np = audio_data.astype(np.float32)
-                chunks = [audio_np[i:i + CHUNK_SIZE] for i in range(0, len(audio_np), CHUNK_SIZE)]
-                seg_texts = []
-                for idx, chunk in enumerate(chunks):
-                    if len(chunks) > 1:
-                        log_transcription(f"  Transcribing chunk {idx+1}/{len(chunks)}...")
-                    def _qwen_gen(c=chunk):
-                        with torch.no_grad():
-                            return self.asr_model.transcribe(
-                                audio=(c, 16000),
-                                context="Transcript may mix English and Chinese; keep each language in its usual spelling.",
-                                language=None,
-                                return_time_stamps=False,
-                            )
-                    results = self._run_with_timeout(
-                        _qwen_gen, timeout_s=120, label=f"ASR transcribe chunk {idx+1}"
-                    )
-                    if results and len(results) > 0:
-                        txt = results[0].get('text', '') if isinstance(results[0], dict) else getattr(results[0], 'text', str(results[0]))
-                        if txt:
-                            seg_texts.append(txt)
-                raw_text = " ".join(seg_texts).strip()
+                raw_text = self._qwen_transcribe_audio(audio_data)
                 log_transcription(f" Qwen3-ASR Result: '{raw_text}'")
 
             else:
@@ -4661,6 +4949,7 @@ class VoiceInputApp:
                     is_command=is_command,
                     language=detected_lang,
                     language_prob=detected_prob,
+                    translate_pair=translate_pair,
                 ),
                 timeout_s=90,
                 label="Refiner processing",
@@ -4694,7 +4983,7 @@ class VoiceInputApp:
                 "grammar_time": t3 - t2,
             }
 
-    def transcribe(self, audio_data, task_id=None):
+    def transcribe(self, audio_data, task_id=None, translate_pair=None):
         with self.model_lock:
             try:
                 if task_id is not None and task_id != getattr(self, "_transcribe_task_id", 0):
@@ -4709,18 +4998,22 @@ class VoiceInputApp:
                 
                 if duration < (MIN_SPEECH_DURATION_MS / 1000):
                     log_transcription(f" [Audio too short - Ignored]")
+                    # Pass/fail + numeric stats only (no spoken content) — safe to always log,
+                    # unlike log_transcription which is off by default and hid this bail-out entirely.
+                    log_print(f"Transcribe skipped: audio too short ({duration:.2f}s < {MIN_SPEECH_DURATION_MS / 1000:.2f}s min).")
                     self.update_status("READY")
                     return
-    
-                if max_amp < 0.001: 
+
+                if max_amp < 0.001:
                     log_transcription(f" [Audio too quiet - Ignored]")
+                    log_print(f"Transcribe skipped: audio too quiet (max amplitude {max_amp:.5f} < 0.001 min; duration {duration:.2f}s).")
                     self.update_status("READY")
                     return
     
                 # Worker isolation: hand ASR + refiner to the killable worker process so idle
                 # can free ALL VRAM (incl. CUDA context). The worker reuses run_inference().
                 if _worker_isolation_enabled():
-                    self._transcribe_via_worker(audio_data, task_id)
+                    self._transcribe_via_worker(audio_data, task_id, translate_pair)
                     return
 
                 # Ensure models are loaded before transcribing
@@ -4772,44 +5065,7 @@ class VoiceInputApp:
     
     
                 elif ASR_BACKEND == "qwen_asr":
-                    # Pre-transcription check: ensure model is on CUDA before proceeding.
-                    # For device_map="auto" models, .device doesn't exist at top level — check
-                    # hf_device_map instead. Only call .to("cuda") for non-device-mapped models.
-                    if cuda_is_available():
-                        inner_model = getattr(self.asr_model, "model", None)
-                        _has_device_map = bool(getattr(inner_model, "hf_device_map", None))
-                        if not _has_device_map:
-                            _dev_type = getattr(getattr(inner_model, "device", None), "type", "cpu")
-                            if _dev_type != "cuda":
-                                # Fast RAM -> VRAM transfer (plain load path, no device_map)
-                                inner_model.to("cuda")
-    
-                    # Slicing logic strictly derived from ONNX build to prevent OOM
-                    CHUNK_SIZE = 30 * 16000 # 30 seconds at 16kHz
-                    audio_np = audio_data.astype(np.float32)
-                    chunks = [audio_np[i:i + CHUNK_SIZE] for i in range(0, len(audio_np), CHUNK_SIZE)]
-                    
-                    seg_texts = []
-                    for idx, chunk in enumerate(chunks):
-                        if len(chunks) > 1: log_transcription(f"  Transcribing chunk {idx+1}/{len(chunks)}...")
-                        def _qwen_gen(c=chunk):
-                            with torch.no_grad():
-                                return self.asr_model.transcribe(
-                                    audio=(c, 16000),
-                                    context="Transcript may mix English and Chinese; keep each language in its usual spelling.",
-                                    language=None, # Auto-detect
-                                    return_time_stamps=False # DISABLE forced alignment
-                                )
-                        results = self._run_with_timeout(
-                            _qwen_gen,
-                            timeout_s=120,
-                            label=f"ASR transcribe chunk {idx+1}",
-                        )
-                        if results and len(results) > 0:
-                            txt = results[0].get('text', '') if isinstance(results[0], dict) else getattr(results[0], 'text', str(results[0]))
-                            if txt: seg_texts.append(txt)
-                    
-                    raw_text = " ".join(seg_texts).strip()
+                    raw_text = self._qwen_transcribe_audio(audio_data)
                     log_transcription(f" Qwen3-ASR Result: '{raw_text}'")
                     
                 else:
@@ -4878,6 +5134,7 @@ class VoiceInputApp:
                         is_command=is_command,
                         language=detected_lang,
                         language_prob=detected_prob,
+                        translate_pair=translate_pair,
                     ),
                     timeout_s=90,
                     label="Refiner processing",
@@ -5084,9 +5341,12 @@ class VoiceInputApp:
 
     def start_audio_stream(self):
         try:
-            # Diagnostic: Log input device
+            # Diagnostic: Log input device. sounddevice binds InputStream to whatever is the
+            # default device *right now*; it will not follow later default-device changes, so
+            # remember the name here for the watchdog (_check_input_device_changed) to compare against.
             try:
                 device_info = sd.query_devices(kind='input')
+                self._input_device_name = device_info.get('name')
                 log_print(f"Audio Diagnostic - Using Default Input: {device_info.get('name')} (Channels: {device_info.get('max_input_channels')})")
             except Exception as de:
                 log_print(f"Audio Diagnostic - Could not query input device: {de}")
@@ -5105,6 +5365,41 @@ class VoiceInputApp:
             self.mic_active = False
             self.update_status("ERROR")
             self.sound_manager.play_error()
+
+    def _restart_audio_stream(self):
+        """Tear down the current InputStream and reopen it against the current default device."""
+        try:
+            if self.stream is not None:
+                self.stream.stop()
+                self.stream.close()
+        except Exception as e:
+            log_print(f"Error closing stale audio stream: {e}")
+        finally:
+            self.stream = None
+            self.mic_active = False
+        self.start_audio_stream()
+
+    def _check_input_device_changed(self):
+        """Detect a Windows default-input-device change and reopen the stream to follow it.
+
+        Without this, switching (or Windows auto-switching) the default mic while Privox is
+        running leaves the InputStream silently bound to the old/stale device — recordings look
+        normal (start/stop feedback, correct duration) but capture near-silence, so transcription
+        is skipped as "too quiet" with no obvious cause short of restarting the whole app.
+        """
+        if not self.mic_active or self.stream is None or self.is_listening:
+            return
+        try:
+            device_info = sd.query_devices(kind='input')
+            current_name = device_info.get('name')
+        except Exception:
+            return
+        if self._input_device_name is not None and current_name != self._input_device_name:
+            log_print(
+                f"Default microphone changed ({self._input_device_name!r} -> {current_name!r}); "
+                "restarting audio stream to follow it."
+            )
+            self._restart_audio_stream()
 
     def processing_loop(self):
         self.start_audio_stream()
@@ -5172,11 +5467,29 @@ class VoiceInputApp:
                     self._last_listener_watchdog_time = now_watchdog
                     if self.keyboard_listener is not None and not self.keyboard_listener.is_alive():
                         log_print(" [Watchdog] Keyboard Listener died. Restarting...")
+                        # Always stop the old listener before dropping the reference. If its thread
+                        # is merely wedged (not truly dead) rather than exited, the OS hook can stay
+                        # registered; starting a second listener then double-delivers every keypress
+                        # to on_press/on_release, which surfaces as one toggle stopping a recording
+                        # and the duplicate call immediately starting a new one.
+                        try:
+                            self.keyboard_listener.stop()
+                        except Exception:
+                            pass
                         try:
                             self.keyboard_listener = keyboard.Listener(on_press=self.on_press, on_release=self.on_release)
                             self.keyboard_listener.start()
                         except Exception as e:
                             log_print(f" [Watchdog] Failed to restart Keyboard Listener: {e}")
+
+            # Microphone Device Watchdog
+            # sounddevice binds InputStream to the default device at open time and never follows
+            # a later default-device change (user/Windows switching mics) on its own.
+            if self.running:
+                now_mic_watchdog = time.monotonic()
+                if now_mic_watchdog - self._last_mic_watchdog_time >= 5.0: # Check every 5 seconds
+                    self._last_mic_watchdog_time = now_mic_watchdog
+                    self._check_input_device_changed()
 
             # Config Polling (Hot-reload) — skip while heavy ASR/LLM load runs to avoid extra disk/CPU during init.
             # When not listening, the mic callback still enqueues chunks every block; without throttling we would
@@ -5388,14 +5701,26 @@ class VoiceInputApp:
         except Exception:
             return False
 
-    def toggle_hotkey(self):
-        """Toggle recording triggered by hotkey (manual listener)."""
+    def toggle_hotkey(self, translate: bool = False):
+        """Toggle recording triggered by hotkey (manual listener).
+
+        translate=True means the alternate translate hotkey fired. When a NEW recording starts
+        (not a stop), self.is_translate_session records the mode for this session so the eventual
+        transcribe() call knows whether to translate instead of just refine.
+        """
         # VAD must be ready before any wake / toggle logic — otherwise an ignored first keypress
         # must not schedule pending_wakeup (auto-start after load), which felt like a phantom session.
         if not self.vad_model:
             log_print("Ignored Hotkey: VAD Model not fully loaded.")
             self.sound_manager.play_error()
             return
+
+        # Record the intended mode as soon as we know this press might (immediately or after a
+        # deferred wake) lead to a new recording — covers the pending_wakeup auto-start path in
+        # _try_complete_wake_feedback(), which calls start_listening() with no mode of its own.
+        # Never touch it while a recording is already in progress (that session's mode is fixed).
+        if not self.is_listening:
+            self.is_translate_session = translate
 
         # Worker isolation: models live in the worker. Pre-warm it on hotkey-down so the
         # first transcription after idle overlaps spawn+load with the user speaking.
@@ -5415,6 +5740,15 @@ class VoiceInputApp:
                     self.sound_manager.play_error()
                 return
             if not self.is_listening:
+                if self._is_model_downloading():
+                    if not self.pending_wakeup:
+                        log_print(
+                            "Ignored Hotkey: a model is still downloading. "
+                            "Recording will auto-start once the download finishes."
+                        )
+                    self.pending_wakeup = True
+                    self.sound_manager.play_wake()
+                    return
                 if self.ui_state == "PROCESSING":
                     log_print("Interrupting current processing to start new recording.")
                 self.start_listening(defer_start_feedback=not self._worker_ready)
@@ -5470,6 +5804,15 @@ class VoiceInputApp:
             return
             
         if not self.is_listening:
+            if self._is_model_downloading():
+                if not self.pending_wakeup:
+                    log_print(
+                        "Ignored Hotkey: a model is still downloading. "
+                        "Recording will auto-start once the download finishes."
+                    )
+                self.pending_wakeup = True
+                self.sound_manager.play_wake()
+                return
             # If it's currently processing an old prompt, clicking the hotkey again should start a NEW recording gracefully.
             if self.ui_state == "PROCESSING":
                  log_print("Interrupting current processing to start new recording.")

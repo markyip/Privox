@@ -3483,6 +3483,13 @@ class VoiceInputApp:
             gc.collect()
             
             if torch is not None and torch.cuda.is_available():
+                # torch's 32 MiB cuBLAS workspace comes from the caching allocator and sits in
+                # the big segment the ASR weights were loaded into, so empty_cache() could not
+                # return that ~3.3 GB segment: idle Privox held ~3.5 GB VRAM. Free it first.
+                try:
+                    torch._C._cuda_clearCublasWorkspaces()
+                except Exception:
+                    pass
                 torch.cuda.empty_cache()
                 
             log_vram_usage("Post-Unload (Idle)")

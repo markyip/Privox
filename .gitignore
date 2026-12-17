@@ -117,3 +117,6 @@ privox_worker.log*
 !scripts/benchmark_ct2_asr.py
 !src/benchmark_ct2_asr.py
 
+
+# transcribe.cpp CUDA build output (scripts/setup_transcribe_cpp.py)
+bin/transcribe-cuda/

@@ -1090,6 +1090,7 @@ INITIAL_SPEECH_ENERGY_RMS = 0.00085
 WHISPER_SIZE = "qwen3-asr-1.7b"
 WHISPER_REPO = "Qwen/Qwen3-ASR-1.7B"
 ASR_BACKEND = "qwen_asr"
+_QWEN_ASR_CONTEXT = "Transcript may mix English and Chinese; keep each language in its usual spelling."
 # Optional ISO code passed to faster-whisper (e.g. en for English-only CT2).
 WHISPER_TRANSCRIBE_LANGUAGE = None
 
@@ -2910,6 +2911,8 @@ class VoiceInputApp:
             self._asr_held_key = None
             return
         log_print("Unloading previous ASR model from VRAM...")
+        if self._asr_is_transcribe_cpp():
+            self.asr_model.close()
         try:
             _inner = getattr(self.asr_model, "model", None)
             if _inner is not None:
@@ -3060,6 +3063,8 @@ class VoiceInputApp:
                         held_key = getattr(self, "_asr_held_key", None)
                         if self.asr_model is not None and held_key != current_key:
                             log_print(f"ASR settings changed ({held_key} -> {current_key}). Cleaning up old ASR model...")
+                            if self._asr_is_transcribe_cpp():
+                                self.asr_model.close()
                             try:
                                 # Remove accelerate dispatch hooks before CPU offload;
                                 # plain .cpu() is a no-op on device_map="auto" models.
@@ -3121,6 +3126,8 @@ class VoiceInputApp:
                                 )
                                 log_print(f"SenseVoice initialized successfully.")
 
+                        elif ASR_BACKEND == "qwen_asr" and self._try_load_transcribe_cpp_asr(is_gpu):
+                            pass
                         elif ASR_BACKEND == "qwen_asr":
                             if self.asr_model is not None and getattr(self, "_asr_held_key", None) == (ASR_BACKEND, WHISPER_SIZE):
                                 log_print("Reusing Qwen3ASRModel from RAM...")
@@ -3398,6 +3405,42 @@ class VoiceInputApp:
                     if getattr(self, "heavy_models_loaded", False):
                         self._try_complete_wake_feedback()
 
+    def _try_load_transcribe_cpp_asr(self, is_gpu: bool) -> bool:
+        """Load Qwen3-ASR through transcribe.cpp (CUDA) when its library + GGUF are installed.
+
+        Returns True when self.asr_model is a transcribe.cpp model; False to fall back to the
+        PyTorch path (missing files, PRIVOX_ASR_ENGINE=torch, no GPU, or a load error).
+        """
+        try:
+            import transcribe_cpp_asr as _tca
+        except Exception as e:
+            log_print(f"transcribe.cpp ASR module unavailable ({e}); using PyTorch Qwen-ASR.")
+            return False
+        if isinstance(self.asr_model, _tca.TranscribeCppQwenASR):
+            if getattr(self, "_asr_held_key", None) == (ASR_BACKEND, WHISPER_SIZE):
+                return True
+            self.asr_model.close()
+            self.asr_model = None
+        if self.asr_model is not None or not is_gpu:
+            return False
+        found = _tca.resolve(BASE_DIR, WHISPER_SIZE)
+        if not found:
+            return False
+        lib_path, gguf_path = found
+        t_tc = time.time()
+        try:
+            log_print(f"ASR Diagnostic - Initializing Qwen3-ASR via transcribe.cpp ({os.path.basename(gguf_path)})...")
+            self.asr_model = _tca.TranscribeCppQwenASR(lib_path, gguf_path)
+        except Exception as e:
+            log_print(f"transcribe.cpp ASR load failed ({e}); falling back to PyTorch Qwen-ASR.")
+            self.asr_model = None
+            return False
+        log_print(f"Qwen3-ASR (transcribe.cpp) loaded in {time.time() - t_tc:.2f}s.")
+        return True
+
+    def _asr_is_transcribe_cpp(self) -> bool:
+        return getattr(self.asr_model, "engine", None) == "transcribe.cpp"
+
     def _park_asr_in_ram(self) -> bool:
         """Idle VRAM saver: move a torch ASR model to system RAM instead of destroying it.
 
@@ -3443,7 +3486,12 @@ class VoiceInputApp:
             idle_time = time.time() - self.last_activity_time
             log_print(f"Unloading Models (VRAM Saver - Idle for {idle_time:.1f}s)...")
             
-            if self.asr_model is not None and self._park_asr_in_ram():
+            if self.asr_model is not None and self._asr_is_transcribe_cpp():
+                self.asr_model.close()
+                self.asr_model = None
+                self._asr_held_key = None
+                log_print("transcribe.cpp ASR closed (VRAM freed).")
+            elif self.asr_model is not None and self._park_asr_in_ram():
                 # Parked: weights stay in system RAM; the wake path ("Reusing ... from RAM")
                 # moves them back with .to("cuda") in ~1 s instead of a 3-10 s rebuild.
                 pass
@@ -4908,6 +4956,21 @@ class VoiceInputApp:
         Do NOT hard-slice into short fixed windows here: naive 30s cuts caused mid-phrase
         breaks and duplicated paragraphs when chunks were joined with spaces.
         """
+        if self._asr_is_transcribe_cpp():
+            audio_np = np.asarray(audio_data, dtype=np.float32).reshape(-1)
+            dur_s = float(len(audio_np)) / float(SAMPLE_RATE) if len(audio_np) else 0.0
+            timeout_s = int(min(600, max(60, dur_s * 1.0 + 30.0)))
+            raw_text = self._run_with_timeout(
+                lambda: self.asr_model.transcribe(audio_np, context=_QWEN_ASR_CONTEXT),
+                timeout_s=timeout_s,
+                label="ASR transcribe",
+            ) or ""
+            collapsed = _collapse_duplicated_transcript(raw_text)
+            if collapsed != raw_text:
+                log_transcription(
+                    f" [ASR dedupe] Collapsed duplicated Qwen text ({len(raw_text)} -> {len(collapsed)} chars)"
+                )
+            return collapsed
         if cuda_is_available():
             inner_model = getattr(self.asr_model, "model", None)
             _has_device_map = bool(getattr(inner_model, "hf_device_map", None))
@@ -4927,7 +4990,7 @@ class VoiceInputApp:
             with torch.no_grad():
                 return self.asr_model.transcribe(
                     audio=(audio_np, SAMPLE_RATE),
-                    context="Transcript may mix English and Chinese; keep each language in its usual spelling.",
+                    context=_QWEN_ASR_CONTEXT,
                     language=None,
                     return_time_stamps=False,
                 )

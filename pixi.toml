@@ -29,6 +29,10 @@ start-packaged-debug = { cmd = "python src/voice_input.py", env = { PYTHONNOUSER
 # Worker isolation (experimental): ASR + refiner run in a separate killable subprocess so
 # idle frees ALL VRAM (incl. CUDA context). Dev/python only; frozen EXE falls back to in-process.
 
+# Build transcribe.cpp (CUDA) into bin/transcribe-cuda and download the Qwen3-ASR GGUF, so
+# Qwen-ASR runs through transcribe.cpp instead of PyTorch. Args: --model, --skip-build, --cuda-arch.
+setup-transcribe-cpp = { cmd = "python scripts/setup_transcribe_cpp.py", env = { PYTHONNOUSERSITE = "1" } }
+
 start-worker-isolation = { cmd = "python src/voice_input.py", env = { PRIVOX_WORKER_ISOLATION = "1", PYTHONNOUSERSITE = "1" } }
 
 # Legacy dev flag (faster-whisper ASR removed; app uses Qwen-ASR v3 only).
@@ -174,6 +178,11 @@ pyside6 = "==6.8.1"
 qwen-asr = "*"
 
 zhconv = "*"
+
+# Qwen3-ASR via transcribe.cpp (src/transcribe_cpp_asr.py). Pure-Python binding; the CUDA
+# library comes from scripts/build_transcribe_cpp.cmd (bin/transcribe-cuda/transcribe.dll).
+# Must match the native build version.
+transcribe-cpp = "==0.6.0"
 
 diskcache = "*"
 

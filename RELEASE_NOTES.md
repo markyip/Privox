@@ -21,7 +21,7 @@ This release introduces significant optimizations to the AI refiner engine, dram
 - **Fixed Japanese Translation Corruption**: Prevented `zhconv` from converting Japanese Kanji ideographs during Chinese output script normalization.
 - **Regression Evaluation Harness**: Added `scripts/eval_refiner.py` and `scripts/eval_cases.json` to allow developers to run `pixi run eval-refiner` to verify refiner performance against 25 real-world multi-lingual cases.
 - **Retired Whisper Turbo Cantonese (CT2) Preset**: Wake-up performance improvements make the dedicated Cantonese faster-whisper model unnecessary. It has been removed from Settings; legacy selections migrate to **Qwen-ASR v3 1.7B** (or **0.6B** where folder-id migration applies). Multilingual / Cantonese dictation now uses Qwen-ASR directly.
-- **Default Refiner → Google QAT Q4_0**: Default grammar model is now **Gemma 4 E4B IT (Google QAT Q4_0)** (`google/gemma-4-E4B-it-qat-q4_0-gguf`). Unsloth **E4B / E2B TurboQuant** profiles remain available in Settings for A/B comparison.
+- **Google QAT Q4_0 refiner trialed and reverted**: `google/gemma-4-E4B-it-qat-q4_0-gguf` was briefly the default grammar model, but was pulled from the supported model list — it repeatedly failed to refine (echoed transcripts verbatim / degenerate output), and a corrupted-but-full-length download of it wasn't caught by the size-only completeness check. Default is back to **Gemma 4 E4B IT (TurboQuant)** (Unsloth Dynamic 4-bit); existing installs migrate automatically.
 
 ---
 

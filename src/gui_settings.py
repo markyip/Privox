@@ -1144,6 +1144,13 @@ class SettingsGUI(QMainWindow):
             return tip
         return (self.hk_val.text() or self.prefs.get("hotkey", "f8")).strip()
 
+    def _translate_hotkey_display_label(self):
+        tip = (self.hk_val2.toolTip() or "").strip()
+        if tip:
+            return tip
+        text = (self.hk_val2.text() or "").strip()
+        return text if text and text.upper() != "OFF" else "off"
+
     def _capture_settings_snapshot(self):
         return {
             "character": self.char_combo.currentText(),
@@ -1158,6 +1165,8 @@ class SettingsGUI(QMainWindow):
             "eager_model_load": self.check_eager_load.isChecked(),
             "hotkey_pref": (self.prefs.get("hotkey", "f8") or "f8").lower(),
             "hotkey_display": self._hotkey_display_label(),
+            "translate_hotkey_pref": (self.prefs.get("translate_hotkey") or "").lower(),
+            "translate_hotkey_display": self._translate_hotkey_display_label(),
             "prompt_editor_text": self.prompt_editor.toPlainText(),
             "custom_prompts": copy.deepcopy(self.custom_prompts),
             "dictionary": tuple(sorted(self.prefs.get("custom_dictionary", []))),
@@ -1205,6 +1214,8 @@ class SettingsGUI(QMainWindow):
             lines.append(f"Auto-stop silence: {snap['auto_stop_s']}s → {cur['auto_stop_s']}s")
         if cur["hotkey_pref"] != snap["hotkey_pref"]:
             lines.append(f"Recording hotkey: {snap['hotkey_display']} → {cur['hotkey_display']}")
+        if cur["translate_hotkey_pref"] != snap["translate_hotkey_pref"]:
+            lines.append(f"Translate hotkey: {snap['translate_hotkey_display']} → {cur['translate_hotkey_display']}")
         prompts_changed = cur["custom_prompts"] != snap["custom_prompts"]
         editor_changed = (cur["prompt_editor_text"] or "").strip() != (snap["prompt_editor_text"] or "").strip()
         if prompts_changed or editor_changed:
@@ -1308,6 +1319,8 @@ class SettingsGUI(QMainWindow):
         stop_ms = self.config.get("silence_timeout_ms", 10000)
         self.stop_spin.setValue(max(5, int(stop_ms/1000)))
         self.hk_val.setText(self.config.get("hotkey", "F8").upper())
+        _thk = (self.config.get("translate_hotkey") or "").strip()
+        self.hk_val2.setText(_thk.upper().replace("+", " + ") if _thk else "OFF")
 
         # Initial prompt load
         self.on_prompt_change()
@@ -1540,8 +1553,87 @@ class SettingsGUI(QMainWindow):
         btn_rec.clicked.connect(self.start_hotkey_record)
         self.btn_rec = btn_rec
         hk_layout.addWidget(btn_rec)
-        
+
         layout.addWidget(hk_frame)
+
+        # Translate Hotkey Frame — optional second hotkey. Speak English on this hotkey to get
+        # a Chinese translation pasted, or speak Chinese to get an English translation.
+        thk_frame = QFrame()
+        thk_frame.setStyleSheet("""
+            QFrame {
+                background-color: transparent;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 12px;
+            }
+        """)
+        thk_layout = QHBoxLayout(thk_frame)
+        thk_layout.setContentsMargins(20, 16, 20, 16)
+
+        thk_info = QVBoxLayout()
+        thk_title = QLabel("TRANSLATE HOTKEY (中文 ⇄ ENGLISH)")
+        thk_title.setStyleSheet("font-weight: 800; color: rgba(255, 255, 255, 0.4); border: none; font-size: 11px; letter-spacing: 1px;")
+        self.hk_val2 = QLabel("OFF")
+        self.hk_val2.setStyleSheet("font-size: 32px; font-weight: 900; color: #ffffff; border: none; letter-spacing: -1px;")
+        thk_info.addWidget(thk_title)
+        thk_info.addWidget(self.hk_val2)
+
+        thk_layout.addLayout(thk_info)
+        thk_layout.addStretch()
+
+        btn_clear2 = QPushButton("DISABLE")
+        btn_clear2.setFixedSize(90, 44)
+        btn_clear2.setCursor(Qt.PointingHandCursor)
+        btn_clear2.setStyleSheet("""
+            QPushButton {
+                background-color: transparent;
+                border: 1px solid rgba(255, 255, 255, 0.15);
+                color: rgba(255, 255, 255, 0.7);
+                border-radius: 6px;
+                font-weight: 700;
+                font-size: 11px;
+                letter-spacing: 0.5px;
+            }
+            QPushButton:hover {
+                background-color: rgba(255, 255, 255, 0.08);
+            }
+        """)
+        btn_clear2.setToolTip("Turn off the translate hotkey.")
+        btn_clear2.clicked.connect(self.clear_translate_hotkey)
+        thk_layout.addWidget(btn_clear2)
+
+        btn_rec2 = QPushButton("RECORD NEW")
+        btn_rec2.setFixedSize(140, 44)
+        btn_rec2.setCursor(Qt.PointingHandCursor)
+        btn_rec2.setStyleSheet("""
+            QPushButton {
+                background-color: #ffffff;
+                color: #000000;
+                border: 1px solid #ffffff;
+                border-radius: 6px;
+                font-weight: 800;
+                font-size: 12px;
+                letter-spacing: 0.5px;
+            }
+            QPushButton:hover {
+                background-color: rgba(255, 255, 255, 0.85);
+            }
+            QPushButton#btn_rec2[recording="true"] {
+                background-color: #ff3b30;
+                color: #ffffff;
+                border: 1px solid #ff3b30;
+            }
+        """)
+        btn_rec2.setObjectName("btn_rec2")
+        btn_rec2.setToolTip(
+            "Optional: speak English on this hotkey to paste a Chinese translation, or speak\n"
+            "Chinese to paste an English translation. Click, then press the key combination\n"
+            "you want. Esc cancels. Privox will not toggle recording while capturing."
+        )
+        btn_rec2.clicked.connect(lambda: self.start_hotkey_record(target="translate_hotkey"))
+        self.btn_rec2 = btn_rec2
+        thk_layout.addWidget(btn_rec2)
+
+        layout.addWidget(thk_frame)
 
         # Switches
         self.check_sound = QCheckBox("Play Sound Effects (Beeps)")
@@ -1808,7 +1900,20 @@ class SettingsGUI(QMainWindow):
                 raw = (self.hk_val.text() or "").strip().lower().replace(" + ", "+").replace(" ", "")
                 hk = raw or str(self.config.get("hotkey", "f8")).lower()
         self.prefs["hotkey"] = hk or "f8"
-        
+
+        # Translate hotkey is optional (empty = feature disabled) — unlike the main hotkey,
+        # never coerce an empty value to a non-empty default.
+        thk = (self.prefs.get("translate_hotkey") or "").strip().lower()
+        if not thk:
+            tip2 = (self.hk_val2.toolTip() or "").strip()
+            if tip2:
+                thk = tip2.lower().replace(" + ", "+").replace(" ", "")
+            else:
+                raw2 = (self.hk_val2.text() or "").strip().lower().replace(" + ", "+").replace(" ", "")
+                if raw2 and raw2 != "off":
+                    thk = raw2
+        self.prefs["translate_hotkey"] = thk
+
         # Capture current prompt edits before saving
         char = self.char_combo.currentText()
         tone = self.tone_combo.currentText()
@@ -1933,24 +2038,51 @@ class SettingsGUI(QMainWindow):
         "home", "end", "page_up", "page_down",
     }
 
-    def start_hotkey_record(self):
-        self._hk_capture_baseline = (self.prefs.get("hotkey") or "f8").lower()
+    def _hk_target_default(self, target: str) -> str:
+        """Fallback key for a hotkey target — the translate hotkey has no default (disabled)."""
+        return "f8" if target == "hotkey" else ""
+
+    def _hk_widgets(self, target: str):
+        if target == "translate_hotkey":
+            return self.hk_val2, self.btn_rec2
+        return self.hk_val, self.btn_rec
+
+    def start_hotkey_record(self, target: str = "hotkey"):
+        self._hk_capture_target = target
+        label, btn = self._hk_widgets(target)
+        default_key = self._hk_target_default(target)
+        self._hk_capture_baseline = (self.prefs.get(target) or default_key).lower()
         self._set_hotkey_capture_active(True)
-        self.btn_rec.setText("PRESS KEYS...")
-        self.btn_rec.setProperty("recording", True)
-        self.btn_rec.style().unpolish(self.btn_rec)
-        self.btn_rec.style().polish(self.btn_rec)
-        self.btn_rec.setEnabled(False)
+        btn.setText("PRESS KEYS...")
+        btn.setProperty("recording", True)
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+        btn.setEnabled(False)
         self.grabKeyboard()
         self.is_recording_hk = True
-        self.hk_val.setText("Press a key…")
-        self.hk_val.setToolTip("Press the desired hotkey (current key is OK). Esc to cancel.")
+        label.setText("Press a key…")
+        label.setToolTip("Press the desired hotkey (current key is OK). Esc to cancel.")
+
+    def clear_translate_hotkey(self):
+        """Disable the translate hotkey (empty pref = feature off)."""
+        if getattr(self, "is_recording_hk", False):
+            return
+        if not (self.prefs.get("translate_hotkey") or "").strip():
+            self.show_toast("Translate hotkey is already off.")
+            return
+        self.prefs["translate_hotkey"] = ""
+        self.hk_val2.setText("OFF")
+        self.hk_val2.setToolTip("")
+        self.is_dirty = True
+        self.show_toast("Translate hotkey disabled.")
 
     def keyPressEvent(self, event):
         if hasattr(self, 'is_recording_hk') and self.is_recording_hk:
+            target = getattr(self, "_hk_capture_target", "hotkey")
+            label, btn = self._hk_widgets(target)
             key = event.key()
             modifiers = event.modifiers()
-            
+
             # Escape to cancel
             if key == Qt.Key_Escape:
                 self.stop_hotkey_recording(restore_display=True)
@@ -1961,7 +2093,7 @@ class SettingsGUI(QMainWindow):
             if modifiers & Qt.ControlModifier: parts.append("ctrl")
             if modifiers & Qt.ShiftModifier: parts.append("shift")
             if modifiers & Qt.AltModifier: parts.append("alt")
-            
+
             # Map the primary key
             key_map = {
                 Qt.Key_F1: "f1", Qt.Key_F2: "f2", Qt.Key_F3: "f3", Qt.Key_F4: "f4",
@@ -1973,7 +2105,7 @@ class SettingsGUI(QMainWindow):
                 Qt.Key_Home: "home", Qt.Key_End: "end", Qt.Key_PageUp: "page_up", Qt.Key_PageDown: "page_down",
                 Qt.Key_Insert: "insert"
             }
-            
+
             main_key = ""
             if key in key_map:
                 main_key = key_map[key]
@@ -1986,33 +2118,40 @@ class SettingsGUI(QMainWindow):
                 text = event.text().strip().lower()
                 if text and text.isprintable():
                     main_key = text
-            
+
             # Ignore if just a modifier was pressed (key will be Key_Control, etc.)
             mod_keys = [Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta]
             if not main_key or key in mod_keys:
                 # Update visual feedback to show progress (modifiers only)
                 if parts:
                     disp = " + ".join([p.upper() for p in parts]) + " ..."
-                    self.hk_val.setText(disp)
+                    label.setText(disp)
                 return
-                
+
             parts.append(main_key)
             hk_str = "+".join(parts)
 
-            # --- Conflict check ---
-            if hk_str.lower() in self.CONFLICTING_HOTKEYS:
+            # --- Conflict check --- (system shortcuts, and the OTHER Privox hotkey)
+            other_target = "translate_hotkey" if target == "hotkey" else "hotkey"
+            other_hk = (self.prefs.get(other_target) or "").strip().lower()
+            default_key = self._hk_target_default(target)
+            if hk_str.lower() in self.CONFLICTING_HOTKEYS or (other_hk and hk_str.lower() == other_hk):
                 disp_conflict = " + ".join([p.upper() for p in parts])
                 # Reset display to old hotkey and keep recording mode active
-                old_hk = self.prefs.get("hotkey", "F8").upper()
-                self.hk_val.setText(old_hk)
-                self.hk_val.setToolTip("")
-                self.show_toast(f"⚠  {disp_conflict} conflicts with a system shortcut — try another.", toast_type="warning")
+                old_hk = (self.prefs.get(target, default_key) or default_key).upper()
+                label.setText(old_hk or "OFF")
+                label.setToolTip("")
+                reason = (
+                    "conflicts with a system shortcut" if hk_str.lower() in self.CONFLICTING_HOTKEYS
+                    else "is already used by the other Privox hotkey"
+                )
+                self.show_toast(f"⚠  {disp_conflict} {reason} — try another.", toast_type="warning")
                 # Stay in recording mode so the user can immediately try again
                 return
 
             # Save and finalize (re-selecting the current hotkey is allowed)
             disp_full = " + ".join([p.upper() for p in parts])
-            baseline = getattr(self, "_hk_capture_baseline", (self.prefs.get("hotkey") or "f8").lower())
+            baseline = getattr(self, "_hk_capture_baseline", (self.prefs.get(target) or default_key).lower())
             unchanged = hk_str.lower() == baseline
 
             # Elide if too long
@@ -2020,10 +2159,10 @@ class SettingsGUI(QMainWindow):
             if len(disp_full) > 16:
                 disp_elided = disp_full[:14] + ".."
 
-            self.hk_val.setText(disp_elided)
-            self.hk_val.setToolTip(disp_full) # Tooltip for full hotkey
+            label.setText(disp_elided)
+            label.setToolTip(disp_full) # Tooltip for full hotkey
 
-            self.prefs["hotkey"] = hk_str
+            self.prefs[target] = hk_str
             self.stop_hotkey_recording()
             if unchanged:
                 self.show_toast(f"Hotkey unchanged ({disp_full}).")
@@ -2033,18 +2172,21 @@ class SettingsGUI(QMainWindow):
             super().keyPressEvent(event)
 
     def stop_hotkey_recording(self, *, restore_display: bool = True):
+        target = getattr(self, "_hk_capture_target", "hotkey")
+        label, btn = self._hk_widgets(target)
         self.is_recording_hk = False
         self._set_hotkey_capture_active(False)
         self.releaseKeyboard()
         if restore_display:
-            old_hk = (self.prefs.get("hotkey") or "f8").upper().replace("+", " + ")
-            self.hk_val.setText(old_hk)
-            self.hk_val.setToolTip("")
-        self.btn_rec.setText("RECORD NEW")
-        self.btn_rec.setProperty("recording", False)
-        self.btn_rec.style().unpolish(self.btn_rec)
-        self.btn_rec.style().polish(self.btn_rec)
-        self.btn_rec.setEnabled(True)
+            default_key = self._hk_target_default(target)
+            old_hk = (self.prefs.get(target) or default_key).upper().replace("+", " + ")
+            label.setText(old_hk or "OFF")
+            label.setToolTip("")
+        btn.setText("RECORD NEW")
+        btn.setProperty("recording", False)
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+        btn.setEnabled(True)
 
     def add_dict_word(self):
         word = self.dict_input.text().strip()

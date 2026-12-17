@@ -159,6 +159,11 @@ def run_eval(args) -> str:
     for case in cases:
         checker.character = case.get("persona", "Writing Assistant")
         checker.tone = case.get("tone", "Natural")
+        # Optional per-case Settings override, keyed like .user_prefs.json custom_prompts.
+        import models_config
+        checker.custom_prompts = dict(models_config.DEFAULT_PROMPTS)
+        if case.get("custom_prompt"):
+            checker.custom_prompts[f"{checker.character}|{checker.tone}"] = case["custom_prompt"]
         checker.use_simplified_chinese_output = bool(case.get("simplified_zh", False))
 
         latencies, output = [], ""

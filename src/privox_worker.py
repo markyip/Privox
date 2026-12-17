@@ -127,6 +127,16 @@ class InferenceWorker:
             self._load_models()
         return self._ready
 
+    def _is_downloading(self) -> bool:
+        """True while the engine is actively fetching a model over the network (ASR or refiner)."""
+        app = self.app
+        if app is None:
+            return False
+        if getattr(app, "model_load_stage", "") == "loading_asr_hf_download":
+            return True
+        gc = getattr(app, "grammar_checker", None)
+        return bool(gc and getattr(gc, "is_downloading", False))
+
     # --- request handlers ------------------------------------------------
     def _handle_transcribe(self, header: dict, blob: bytes) -> dict:
         if not self._ensure_ready():
@@ -135,7 +145,9 @@ class InferenceWorker:
             dtype = header.get("dtype", "float32")
             audio = np.frombuffer(blob, dtype=np.dtype(dtype)).copy()
             task_id = header.get("task_id")
-            result = self.app.run_inference(audio, task_id=task_id)
+            translate_pair = header.get("translate_pair")
+            translate_pair = tuple(translate_pair) if translate_pair else None
+            result = self.app.run_inference(audio, task_id=task_id, translate_pair=translate_pair)
             if not isinstance(result, dict):
                 return {"cmd": "result", "ok": False, "reason": "bad_result"}
             result.setdefault("cmd", "result")
@@ -167,7 +179,7 @@ class InferenceWorker:
         if cmd == "transcribe":
             return self._handle_transcribe(header, blob)
         if cmd == "ping":
-            return {"cmd": "pong", "ready": self._ready, "error": self._load_error}
+            return {"cmd": "pong", "ready": self._ready, "error": self._load_error, "downloading": self._is_downloading()}
         if cmd == "load":
             # Trigger background load (idempotent). Returns immediately; poll readiness via "ping".
             self._start_load()

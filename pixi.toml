@@ -20,6 +20,12 @@ start = { cmd = "python src/voice_input.py", env = { PYTHONNOUSERSITE = "1" } }
 
 start-windowless = { cmd = "pythonw src/voice_input.py", env = { PYTHONNOUSERSITE = "1" } }
 
+# Reproduces the installed/packaged launch path (same env as bootstrap.py's run_app()) but with
+# PRIVOX_DEBUG_LOG=1 so privox_app.log is written even though it's a "packaged" launch, and with
+# console python (not pythonw) so uncaught startup errors are visible. Use this from an installed
+# Privox folder (the one with .pixi/ + src/) to troubleshoot "the built app suddenly stopped working".
+start-packaged-debug = { cmd = "python src/voice_input.py", env = { PYTHONNOUSERSITE = "1", PRIVOX_PACKAGED_LAUNCH = "1", PRIVOX_DEBUG_LOG = "1" } }
+
 # Worker isolation (experimental): ASR + refiner run in a separate killable subprocess so
 # idle frees ALL VRAM (incl. CUDA context). Dev/python only; frozen EXE falls back to in-process.
 

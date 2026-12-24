@@ -7,6 +7,7 @@ Usage (from the Privox folder):
     pixi run setup-transcribe-cpp            # build + download 1.7B Q8_0
     pixi run setup-transcribe-cpp --skip-build
     pixi run setup-transcribe-cpp --model qwen3-asr-0.6b
+    pixi run setup-transcribe-cpp --skip-build --model qwen3-asr-1.7b-cantonese-hk
 
 Needs: git, Visual Studio 2022 Build Tools (C++), CUDA Toolkit 12.x, cmake + ninja
 (from the Pixi env or PATH). Output:
@@ -31,6 +32,7 @@ REPO = "https://github.com/handy-computer/transcribe.cpp.git"
 GGUFS = {
     "qwen3-asr-1.7b": "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf",
     "qwen3-asr-0.6b": "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf",
+    "qwen3-asr-1.7b-cantonese-hk": "https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK-GGUF/resolve/main/transcribe-cpp/Qwen3-ASR-1.7B-Cantonese-HK-transcribe-cpp-Q8_0.gguf",
 }
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

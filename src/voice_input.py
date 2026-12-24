@@ -159,6 +159,7 @@ for _msg in (
     warnings.filterwarnings("ignore", message=_msg, category=UserWarning)
 from datetime import datetime, timedelta
 import models_config
+from speech_gate import SpeechGate
 import privox_ipc
 from huggingface_hub import HfApi
 if sys.platform == 'win32':
@@ -2531,6 +2532,7 @@ class VoiceInputApp:
         self.vad_model = None
         self.asr_model = None
         self.vad_iterator = None
+        self.speech_gate = None
         
         # Tray Icon (placeholder)
         self.icon = None
@@ -2851,6 +2853,12 @@ class VoiceInputApp:
                 min_silence_duration_ms=self._vad_end_silence_ms(),
                 speech_pad_ms=SPEECH_PAD_MS,
             )
+            try:
+                self.speech_gate = SpeechGate.from_silero(
+                    self.vad_model, self.get_speech_timestamps, VAD_THRESHOLD
+                )
+            except Exception as _gate_err:
+                log_print(f"Speech check unavailable: {_gate_err}")
             log_print("Done.")
             self.models_ready = True # Allow microphone capturing immediately after VAD is ready
         except Exception as e:
@@ -5150,6 +5158,19 @@ class VoiceInputApp:
                 "grammar_time": t3 - t2,
             }
 
+    def _recording_has_speech(self, audio_data) -> bool:
+        """False only when the active ASR needs speech and the recording has none."""
+        if not models_config.asr_requires_speech(WHISPER_SIZE):
+            return True
+        if self.speech_gate is None:
+            log_print("Speech check unavailable; transcribing anyway.")
+            return True
+        try:
+            return self.speech_gate.contains_speech(audio_data)
+        except Exception as e:
+            log_print(f"Speech check failed ({e}); transcribing anyway.")
+            return True
+
     def transcribe(self, audio_data, task_id=None, translate_pair=None):
         with self.model_lock:
             try:
@@ -5177,6 +5198,11 @@ class VoiceInputApp:
                     self.update_status("READY")
                     return
     
+                if not self._recording_has_speech(audio_data):
+                    log_print(f"Transcribe skipped: no speech detected (duration {duration:.2f}s).")
+                    self.update_status("READY")
+                    return
+
                 # Worker isolation: hand ASR + refiner to the killable worker process so idle
                 # can free ALL VRAM (incl. CUDA context). The worker reuses run_inference().
                 if _worker_isolation_enabled():

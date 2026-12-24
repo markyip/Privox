@@ -51,6 +51,7 @@ A powerful, private, and fully local voice input assistant for Windows. Privox c
 > [!NOTE]
 > **Speech model choices (Settings → AI Models)**  
 > - **Qwen-ASR v3 1.7B** (default): best overall multilingual / code-mixed quality, including Cantonese.  
+> - **Qwen-ASR v3 1.7B Cantonese (HK)**: Hong Kong Cantonese and mixed Cantonese + English. Recordings with no speech are skipped, because this model can invent text on silence.  
 > - **Qwen-ASR v3 0.6B**: lighter VRAM footprint with strong multilingual quality.  
 > - **Distil-Whisper Large v3.5 (English)**: fastest idle wake for **English-only** dictation (faster-whisper / CT2).
 

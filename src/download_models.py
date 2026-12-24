@@ -212,7 +212,8 @@ def ensure_asr_snapshot(
 
 
 
-    dl_kw: dict = {"repo_id": whisper_repo, "local_dir": whisper_target}
+    # Some repos carry a second full copy of the weights for ComfyUI, which Privox never loads.
+    dl_kw: dict = {"repo_id": whisper_repo, "local_dir": whisper_target, "ignore_patterns": ["comfyui/*"]}
 
     tqdm_class = _make_hf_progress_tqdm_class(progress_callback, progress_base, progress_span)
     if tqdm_class is not None:

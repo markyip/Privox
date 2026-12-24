@@ -46,6 +46,19 @@ ASR_LIBRARY = [
         "backend": "qwen_asr",
         "description": "Higher-quality Qwen3 ASR. Uses more VRAM than 0.6B.",
     },
+    {
+        "name": "Qwen-ASR v3 1.7B Cantonese (HK)",
+        "whisper_repo": "koelony/Qwen3-ASR-1.7B-Cantonese-HK",
+        "whisper_model": "qwen3-asr-1.7b-cantonese-hk",
+        "repo": "koelony/Qwen3-ASR-1.7B-Cantonese-HK",
+        "backend": "qwen_asr",
+        # Writes made-up sentences on silence or steady noise; see src/speech_gate.py.
+        "requires_speech": True,
+        "description": (
+            "Hong Kong Cantonese and mixed Cantonese + English, written in Traditional Chinese. "
+            "For Mandarin or other languages, use Qwen-ASR v3 1.7B."
+        ),
+    },
 ]
 
 # Retired ASR presets (removed from ASR_LIBRARY; migrated to Qwen on load).
@@ -121,6 +134,12 @@ def migrate_asr_folder_id(folder_id: str | None) -> str:
         if m.get("whisper_model") == key:
             return key
     return DEFAULT_ASR_WHISPER_MODEL
+
+
+def asr_requires_speech(folder_id: str | None) -> bool:
+    """True when this ASR must not be given recordings without speech."""
+    return any(m.get("requires_speech", False) for m in ASR_LIBRARY if m.get("whisper_model") == folder_id)
+
 
 # --- Refiner (LLM) Library ---
 # Display names use "IT" for the main instruction-tuned checkpoints (google/gemma-4-*-it).

@@ -10,7 +10,7 @@ Used automatically for the qwen_asr backend when all of these are present:
   - the `transcribe_cpp` Python binding (pure Python, PyPI `transcribe-cpp`)
   - a CUDA build of the native library: <install>/bin/transcribe-cuda/transcribe.dll,
     or PRIVOX_TRANSCRIBE_LIBRARY=<path to transcribe.dll>
-    (build it with scripts/build_transcribe_cpp.cmd; the published Windows wheel is
+    (build it with scripts/setup_transcribe_cpp.py; the published Windows wheel is
     Vulkan-only and hit a GPU device-lost fault on an RTX 4070, so it is not used)
   - a GGUF model: <install>/models/<asr name>-gguf/*.gguf, or PRIVOX_ASR_GGUF=<path>
 Set PRIVOX_ASR_ENGINE=torch to force the PyTorch path.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import glob
 import importlib.util
+import logging
 import os
 import sys
 import threading
@@ -125,7 +126,14 @@ class TranscribeCppQwenASR:
         if self._session is None:
             raise RuntimeError("transcribe.cpp ASR is closed")
         pcm = np.ascontiguousarray(np.asarray(audio, dtype=np.float32).reshape(-1))
-        result = self._session.run(pcm, prompt=context or None)
+        try:
+            result = self._session.run(pcm, prompt=context or None)
+        except self._tc.OutputTruncated as e:
+            # Stopped early (token budget or repeating output): keep the text decoded so far.
+            if e.partial_result is None:
+                raise
+            logging.warning("transcribe.cpp stopped early (%s); using the partial transcript.", type(e).__name__)
+            result = e.partial_result
         return (result.text or "").strip()
 
     def cancel(self) -> None:

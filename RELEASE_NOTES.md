@@ -1,5 +1,28 @@
 # Privox Release Notes
 
+## v1.6 (Faster Speech Recognition & Cantonese) - test build, not released
+
+### New
+- **transcribe.cpp speech engine**: Qwen-ASR runs through transcribe.cpp (CUDA) when it is set up with `pixi run setup-transcribe-cpp`; otherwise PyTorch is used as before. `PRIVOX_ASR_ENGINE=torch` forces PyTorch.
+- **Qwen-ASR v3 1.7B Cantonese (HK)**: new speech model choice in Settings for Hong Kong Cantonese and mixed Cantonese + English. Recordings without speech are skipped for this model.
+- **Translate hotkey**: optional second hotkey for Chinese to English and English to Chinese. It can share its main key with the recording hotkey (for example F8 and Ctrl+F8).
+
+### Improved
+- Refiner fixes for Gemma 4 (chat format, full GPU offload, single-batch prompt), and runaway output stops early.
+- Idle VRAM is released fully, and the speech model wakes from system RAM (in-process mode).
+- The packaged app runs its models in a separate worker process by default (`PRIVOX_WORKER_ISOLATION=0` turns this off).
+
+### Fixed
+- Long recordings no longer lose their ending at 512 output tokens.
+- A refiner that fails to load is only downloaded again when the file is shown to be corrupt.
+- Text decoded before transcribe.cpp stops early is kept.
+- Sentences and translations starting with phrases such as "Let me" or "I can" are no longer discarded.
+- Privox follows a change of the default Windows microphone.
+- Removing a repeated sentence keeps line breaks.
+- Waking from idle no longer moves a split speech model fully onto a small GPU.
+
+---
+
 ## v1.5 (Refiner Quality & Latency Optimization)
 
 **Release date:** 2026-07-03

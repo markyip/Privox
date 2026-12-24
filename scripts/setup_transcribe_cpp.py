@@ -160,6 +160,11 @@ def download(model: str) -> None:
     print(f"Downloading {url} ...")
     with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f, length=8 * 1024 * 1024)
+        expected = int(r.headers.get("Content-Length") or 0)
+    if expected and os.path.getsize(tmp) != expected:
+        got = os.path.getsize(tmp)
+        os.remove(tmp)
+        sys.exit(f"Download incomplete ({got} of {expected} bytes). Run the command again.")
     with open(tmp, "rb") as f:
         if f.read(4) != b"GGUF":
             os.remove(tmp)

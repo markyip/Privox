@@ -39,7 +39,7 @@ from PySide6.QtGui import QIcon, QFont, QColor, QPalette
 from PySide6.QtCore import Qt, Signal, QObject, QThread
 
 # --- Versioning ---
-APP_VERSION = "1.5"  # Refiner quality & latency optimization (see RELEASE_NOTES.md)
+APP_VERSION = "1.6"  # Faster ASR, Cantonese (HK) model, translate hotkey (see RELEASE_NOTES.md)
 
 # Disable Symlinks for Windows
 os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"

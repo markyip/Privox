@@ -534,6 +534,15 @@ def _collapse_duplicated_transcript(text: str) -> str:
     def _ws(s: str) -> str:
         return " ".join(s.split())
 
+    # Compare whitespace-normalised text, but return slices of the original so line breaks survive.
+    words = list(re.finditer(r"\S+", t))
+
+    def _first(k: int) -> str:
+        return t[: words[k - 1].end()]
+
+    def _after(k: int) -> str:
+        return t[words[k].start():]
+
     n = _ws(t)
     if len(n) >= 40:
         mid = len(n) // 2
@@ -542,21 +551,22 @@ def _collapse_duplicated_transcript(text: str) -> str:
             if split_at <= 0 or split_at >= len(n):
                 continue
             # Prefer splits on whitespace so we do not cut mid-token.
-            if n[split_at - 1] != " " and (split_at < len(n) and n[split_at] != " "):
+            if n[split_at - 1] != " " and n[split_at] != " ":
                 continue
             left, right = n[:split_at].strip(), n[split_at:].strip()
             if len(left) < 20 or len(right) < 20:
                 continue
+            k = len(left.split())
             if left == right:
-                return left
+                return _first(k)
             # Near-duplicate halves (minor punctuation / filler drift).
             if abs(len(left) - len(right)) <= max(8, len(left) // 20):
                 a, b = left.lower(), right.lower()
                 if a == b:
-                    return left
+                    return _first(k)
                 shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
                 if shorter and longer.startswith(shorter) and len(shorter) / len(longer) >= 0.92:
-                    return left if len(left) <= len(right) else right
+                    return _first(k) if len(left) <= len(right) else _after(k)
 
     paras = [p.strip() for p in re.split(r"\n\s*\n+", t) if p.strip()]
     if len(paras) >= 2 and len(paras) % 2 == 0:
@@ -564,21 +574,17 @@ def _collapse_duplicated_transcript(text: str) -> str:
         if paras[:half] == paras[half:]:
             return "\n\n".join(paras[:half])
 
-    # Adjacent identical sentences (Latin or CJK punctuation).
-    parts = re.split(r"(?<=[.!?。！？])\s+", t)
-    if len(parts) >= 2:
-        out: list[str] = []
-        for p in parts:
-            p = p.strip()
-            if not p:
-                continue
-            if out and _ws(out[-1]).lower() == _ws(p).lower() and len(p) >= 12:
-                continue
-            out.append(p)
-        if len(out) < len([x for x in parts if x.strip()]):
-            return " ".join(out)
-
-    return t
+    # Adjacent identical sentences (Latin or CJK punctuation). The capture keeps separators:
+    # [sentence, separator, sentence, separator, ...].
+    parts = re.split(r"(?<=[.!?。！？])(\s+)", t)
+    out = [parts[0]]
+    dropped = False
+    for sep, sentence in zip(parts[1::2], parts[2::2]):
+        if len(sentence) >= 12 and _ws(out[-1]).lower() == _ws(sentence).lower():
+            dropped = True
+            continue
+        out += [sep, sentence]
+    return "".join(out) if dropped else t
 
 
 def _convert_english_spoken_digit_lists(text: str) -> str:
@@ -1301,6 +1307,43 @@ class GrammarChecker:
         self._has_loaded_once = False  # Instance-level: tracks if we've loaded before (for verbose control)
         self.lock = threading.RLock()
 
+    @staticmethod
+    def _has_gguf_header(path: str) -> bool:
+        """False only when the file was read and is not a GGUF."""
+        try:
+            with open(path, "rb") as f:
+                return f.read(4) == b"GGUF"
+        except OSError:
+            return True
+
+    @staticmethod
+    def _differs_from_published(path: str, repo_id: str, file_name: str) -> bool:
+        """True only when the checksum is known and does not match (unknown/offline -> False)."""
+        try:
+            info = HfApi().model_info(repo_id, files_metadata=True, timeout=10)
+            lfs = next((s.lfs for s in info.siblings if s.rfilename == file_name), None)
+            expected = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
+            if not expected:
+                return False
+            log_print("Checking the refiner file against its published checksum...")
+            with open(path, "rb") as f:
+                actual = hashlib.file_digest(f, "sha256").hexdigest()
+            return actual.lower() != str(expected).lower()
+        except Exception as e:
+            log_print(f"Could not verify the refiner file ({e}); keeping it.")
+            return False
+
+    @staticmethod
+    def _quarantine_model_file(path: str) -> bool:
+        """Move a bad model file aside so load_model() downloads it again."""
+        try:
+            os.replace(path, path + ".bak")
+            log_print(f"Quarantined corrupt model file: {path}.bak")
+            return True
+        except OSError as e:
+            log_print(f"Could not quarantine corrupt model file: {e}")
+            return False
+
     def load_model(self, attempts=0):
         with self.lock:
             if self.model:
@@ -1575,31 +1618,25 @@ class GrammarChecker:
                         log_print(f"Done. (GPU Acceleration: {'ENABLED' if is_gpu else 'DISABLED'}) [Qwen Hard Fallback]")
                         return True
     
-                    # Model file exists and full offload fallback exhausted, but backend still cannot parse/open it.
-                    # Most common real-world cause is a corrupt-but-full-length download (the size-only
-                    # completeness check can't detect mid-file corruption); a genuine runtime/format
-                    # incompatibility is possible but rarer. Quarantine the file and retry once so a
-                    # fresh download can self-heal instead of failing identically on every launch.
+                    # llama.cpp reports the same generic error for a corrupt file, an unsupported
+                    # format and a temporary shortage of RAM/VRAM. Replace the file only when it is
+                    # shown to be bad; otherwise wait, retry once, and keep it on disk.
                     if "failed to load model from file" in (last_init_error_text or "").lower():
-                        self.loading_error = (
-                            "Refiner model file could not be loaded (likely corrupt/incomplete download, "
-                            "or an incompatible llama-cpp-python runtime). Quarantining and retrying with a "
-                            "fresh download."
-                        )
-                        log_print(
-                            "Model init failed due to file/runtime compatibility (not VRAM offload): "
-                            f"{last_init_error_text}"
-                        )
-                        if os.path.exists(model_path):
-                            try:
-                                if os.path.exists(model_path + ".bak"):
-                                    os.remove(model_path + ".bak")
-                                os.rename(model_path, model_path + ".bak")
-                                log_print(f"Quarantined unreadable model file: {model_path}.bak")
-                            except OSError as rename_err:
-                                log_print(f"Could not quarantine unreadable model file: {rename_err}")
-                        if attempts < 2:
+                        log_print(f"Refiner model could not be loaded: {last_init_error_text}")
+                        corrupt = not self._has_gguf_header(model_path)
+                        if not corrupt and attempts == 0:
+                            log_print("Refiner file looks intact; retrying once in case RAM/VRAM was short.")
+                            time.sleep(2.0)
                             return self.load_model(attempts=attempts + 1)
+                        if not corrupt:
+                            corrupt = self._differs_from_published(model_path, repo_id, file_name)
+                        if corrupt and attempts < 2 and self._quarantine_model_file(model_path):
+                            return self.load_model(attempts=attempts + 1)
+                        self.loading_error = (
+                            "Refiner model could not be loaded. The file was kept. Free some RAM/VRAM and "
+                            "try again; if it keeps failing, reinstall the model or llama-cpp-python."
+                        )
+                        log_print(self.loading_error)
                         return False
     
                     # Could be OOM fallback exhaustion or a genuinely bad model file.
@@ -2150,7 +2187,7 @@ class GrammarChecker:
                 result = self._strip_meta_commentary(result)
     
                 # 3b. Post-generation Hallucination Validator
-                result = self._validate_output(clean_text, result)
+                result = self._validate_output(clean_text, result, translated=bool(translate_target_lang))
     
                 return _finalize_refiner_text(result, self.use_simplified_chinese_output)
             except Exception as e:
@@ -2239,7 +2276,9 @@ class GrammarChecker:
         "output only the processed text",
         "remove fillers",
         "absolute no conversation",
-        # Assistant-behavior fingerprints (chatbot preambles / meta-talk)
+    ]
+    # Assistant-behavior fingerprints (chatbot preambles / meta-talk)
+    _ASSISTANT_FINGERPRINTS = [
         "as an ai",
         "as a language model",
         "i'd be happy to",
@@ -2261,8 +2300,13 @@ class GrammarChecker:
         "here is", "here's", "here are", "i'd be", "i can", "let me",
         "absolutely,", "absolutely!", "no problem",
     ]
+    _TRANSLATION_PREAMBLE_RE = re.compile(
+        r"\s*(?:(?:sure|certainly|of course|absolutely)[,.!]?\s+)?"
+        r"(?:here(?:'s|’s| is)|below is)\s+(?:the|your|a)\s+(?:\w+\s+){0,2}translat(?:ion|ed)\b",
+        re.IGNORECASE,
+    )
 
-    def _validate_output(self, original, refined):
+    def _validate_output(self, original, refined, translated=False):
         """Post-generation hallucination check. Returns original if output looks fabricated."""
         if not refined:
             return original
@@ -2275,18 +2319,30 @@ class GrammarChecker:
             log_transcription(f" [Hallucination Guard] Output explosion: {orig_len} -> {ref_len} chars. Returning original.")
             return original
 
-        # Check 2: Prompt-echo detection (output contains system prompt fragments)
+        # Check 2: Prompt-echo detection (output contains system prompt fragments).
+        # A phrase the speaker actually said is not an echo.
         refined_lower = refined.lower()
-        for fp in self._PROMPT_FINGERPRINTS:
-            if fp in refined_lower:
+        original_lower = " ".join(original.lower().split())
+        fingerprints = self._PROMPT_FINGERPRINTS
+        if not translated:
+            fingerprints = fingerprints + self._ASSISTANT_FINGERPRINTS
+        for fp in fingerprints:
+            if fp in refined_lower and fp not in original_lower:
                 log_transcription(f" [Hallucination Guard] Prompt echo detected: '{fp}'. Returning original.")
                 return original
 
         # Check 3: Assistant-behavior detection (output starts with chatbot preambles)
-        for prefix in self._ASSISTANT_PREFIXES:
-            if refined_lower.startswith(prefix):
-                log_transcription(f" [Hallucination Guard] Assistant preamble detected: '{prefix}'. Returning original.")
+        if translated:
+            # The source is in another language, so "Let me..." or "Of course" is usually just the
+            # translation. Only reject output that talks about the translation itself.
+            if self._TRANSLATION_PREAMBLE_RE.match(refined):
+                log_transcription(" [Hallucination Guard] Translation preamble detected. Returning original.")
                 return original
+        else:
+            for prefix in self._ASSISTANT_PREFIXES:
+                if refined_lower.startswith(prefix) and prefix.rstrip(",!") not in original_lower:
+                    log_transcription(f" [Hallucination Guard] Assistant preamble detected: '{prefix}'. Returning original.")
+                    return original
 
         # Check 3b: Japanese language-switch guard. Japanese input virtually always
         # contains kana; if the input had kana but the "refined" text has CJK and no
@@ -2474,6 +2530,44 @@ class _WorkerClient:
                     except Exception:
                         pass
                 self.proc = None
+
+
+def _windows_default_input_name() -> str | None:
+    """Name of the current default microphone, asked from Windows directly.
+
+    sounddevice cannot answer this: PortAudio reads the device list once, when it starts.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        from ctypes import wintypes
+
+        class WAVEINCAPSW(ctypes.Structure):
+            _fields_ = [
+                ("wMid", wintypes.WORD),
+                ("wPid", wintypes.WORD),
+                ("vDriverVersion", wintypes.UINT),
+                ("szPname", wintypes.WCHAR * 32),
+                ("dwFormats", wintypes.DWORD),
+                ("wChannels", wintypes.WORD),
+                ("wReserved1", wintypes.WORD),
+            ]
+
+        winmm = ctypes.WinDLL("winmm")
+        winmm.waveInMessage.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p]
+        winmm.waveInGetDevCapsW.argtypes = [ctypes.c_size_t, ctypes.c_void_p, wintypes.UINT]
+        WAVE_MAPPER, DRVM_MAPPER_PREFERRED_GET = 0xFFFFFFFF, 0x2015
+        device_id, flags = wintypes.DWORD(), wintypes.DWORD()
+        if winmm.waveInMessage(
+            WAVE_MAPPER, DRVM_MAPPER_PREFERRED_GET, ctypes.byref(device_id), ctypes.byref(flags)
+        ):
+            return None
+        caps = WAVEINCAPSW()
+        if winmm.waveInGetDevCapsW(device_id.value, ctypes.byref(caps), ctypes.sizeof(caps)):
+            return None  # also covers "no microphone" (device id -1)
+        return caps.szPname or None
+    except Exception:
+        return None
 
 
 class VoiceInputApp:
@@ -3471,6 +3565,12 @@ class VoiceInputApp:
             _inner = getattr(self.asr_model, "model", None)
             if _inner is None or not hasattr(_inner, "to"):
                 return False
+            _dmap = getattr(_inner, "hf_device_map", None) or {}
+            if any(str(d) in ("cpu", "disk") for d in _dmap.values()):
+                # Small GPU: only part of the model fits under the VRAM cap. Waking a parked model
+                # moves all of it to the GPU, so reload from disk with the cap instead.
+                log_print("ASR park-in-RAM skipped: model is split between GPU and CPU.")
+                return False
             t_park = time.time()
             if getattr(_inner, "hf_device_map", None):
                 from accelerate.hooks import remove_hook_from_module
@@ -4442,64 +4542,53 @@ class VoiceInputApp:
         if _settings_hotkey_capture_active():
             return
 
-        # 3. Check Match. Main hotkey and translate hotkey share the same lock/debounce timer so
-        # only one toggle can ever be in flight across either key at once.
-        if key_name == self.target_key:
-            # Serialize the whole debounce-check-then-toggle sequence. If a second keyboard hook
-            # thread is ever alive at the same time (e.g. a leaked listener around an idle-wake
-            # watchdog restart), both threads deliver the same physical key event; without a lock
-            # they can each pass the checks below and call toggle_hotkey() concurrently, which stops
-            # a recording and immediately restarts a new one from a single keypress.
-            with self._hotkey_toggle_lock:
-                # OS key-repeat sends repeated key-down without key-up; first down toggles, repeats must not.
-                # However, if we missed a release event (e.g. during high CPU load), reset the state.
-                if self._hotkey_primary_down:
-                    if sys.platform == 'win32':
-                        k_vk = getattr(key, 'vk', None)
-                        # If pynput thinks it's down, but the OS says it's physically UP, reset.
-                        if k_vk and not (ctypes.windll.user32.GetAsyncKeyState(k_vk) & 0x8000):
-                            log_print(f" [Hotkey Diagnostic] Detected missed release for '{key_name}'. Resetting state.")
-                            self._hotkey_primary_down = False
-                        else:
-                            return # Still physically held down (actual repeat)
-                    else:
-                        return
+        # 3. Check Match. The two hotkeys may share a primary key (F8 and Ctrl+F8), so the
+        # modifiers decide which one fired.
+        is_main = key_name == self.target_key
+        is_translate = bool(self.translate_target_key) and key_name == self.translate_target_key
+        if not (is_main or is_translate):
+            return
 
-                if self.active_mods != self.target_mods:
-                    log_print(f" [Hotkey Ignored] Key '{key_name}' pressed, but modifiers mismatch. Expected: {self.target_mods}, Actual: {self.active_mods}")
+        # Serialize the whole debounce-check-then-toggle sequence, across both hotkeys. If a second
+        # keyboard hook thread is ever alive at the same time (e.g. a leaked listener around an
+        # idle-wake watchdog restart), both threads deliver the same physical key event; without a
+        # lock they can each pass the checks below and call toggle_hotkey() concurrently, which stops
+        # a recording and immediately restarts a new one from a single keypress.
+        with self._hotkey_toggle_lock:
+            # OS key-repeat sends repeated key-down without key-up; first down toggles, repeats must
+            # not. Checked before the modifiers: releasing Ctrl while still holding F8 is not a new press.
+            # However, if we missed a release event (e.g. during high CPU load), reset the state.
+            if (is_main and self._hotkey_primary_down) or (is_translate and self._translate_hotkey_primary_down):
+                if sys.platform != 'win32':
                     return
+                k_vk = getattr(key, 'vk', None)
+                # If pynput thinks it's down, but the OS says it's physically UP, reset.
+                if not k_vk or (ctypes.windll.user32.GetAsyncKeyState(k_vk) & 0x8000):
+                    return # Still physically held down (actual repeat)
+                log_print(f" [Hotkey Diagnostic] Detected missed release for '{key_name}'. Resetting state.")
+                if is_main:
+                    self._hotkey_primary_down = False
+                if is_translate:
+                    self._translate_hotkey_primary_down = False
 
-                now = time.time()
-                if now - self.last_toggle_time < 0.2:
-                    return
+            if is_main and self.active_mods == self.target_mods:
+                translate = False
+            elif is_translate and self.active_mods == self.translate_target_mods:
+                translate = True
+            else:
+                log_print(f" [Hotkey Ignored] Key '{key_name}' pressed, but modifiers mismatch. Actual: {self.active_mods}")
+                return
 
-                self._hotkey_primary_down = True
-                self.last_toggle_time = now
-                self.toggle_hotkey()
-        elif self.translate_target_key and key_name == self.translate_target_key:
-            with self._hotkey_toggle_lock:
-                if self._translate_hotkey_primary_down:
-                    if sys.platform == 'win32':
-                        k_vk = getattr(key, 'vk', None)
-                        if k_vk and not (ctypes.windll.user32.GetAsyncKeyState(k_vk) & 0x8000):
-                            log_print(f" [Hotkey Diagnostic] Detected missed release for '{key_name}'. Resetting state.")
-                            self._translate_hotkey_primary_down = False
-                        else:
-                            return # Still physically held down (actual repeat)
-                    else:
-                        return
+            now = time.time()
+            if now - self.last_toggle_time < 0.2:
+                return
 
-                if self.active_mods != self.translate_target_mods:
-                    log_print(f" [Translate Hotkey Ignored] Key '{key_name}' pressed, but modifiers mismatch. Expected: {self.translate_target_mods}, Actual: {self.active_mods}")
-                    return
-
-                now = time.time()
-                if now - self.last_toggle_time < 0.2:
-                    return
-
+            if translate:
                 self._translate_hotkey_primary_down = True
-                self.last_toggle_time = now
-                self.toggle_hotkey(translate=True)
+            else:
+                self._hotkey_primary_down = True
+            self.last_toggle_time = now
+            self.toggle_hotkey(translate=translate)
 
     def on_release(self, key):
         """Untrack modifiers."""
@@ -4516,7 +4605,7 @@ class VoiceInputApp:
         key_name = self._listener_key_token(key)
         if key_name == self.target_key:
             self._hotkey_primary_down = False
-        elif self.translate_target_key and key_name == self.translate_target_key:
+        if self.translate_target_key and key_name == self.translate_target_key:
             self._translate_hotkey_primary_down = False
 
     def _cancel_paste_anchor_timer(self):
@@ -4922,7 +5011,9 @@ class VoiceInputApp:
             "sample_rate": SAMPLE_RATE,
             "translate_pair": list(translate_pair) if translate_pair else None,
         }
-        resp = client.request(header, audio.tobytes(), timeout=200.0)
+        # Cover the worker's own ASR and refiner timeouts, which grow with the recording.
+        dur_s = len(audio) / float(SAMPLE_RATE)
+        resp = client.request(header, audio.tobytes(), timeout=max(200.0, dur_s * 3.0 + 180.0))
         self._wake_timing_mark("transcribe-worker-response")
         if resp is None:
             log_print("Worker request failed (no response); tearing down for respawn.")
@@ -4993,6 +5084,10 @@ class VoiceInputApp:
         timeout_s = int(min(600, max(120, dur_s * 3.0 + 60.0)))
         if dur_s > 35:
             log_transcription(f"  Qwen3-ASR full-utterance decode ({dur_s:.1f}s audio, timeout={timeout_s}s)...")
+
+        # qwen-asr stops at 512 new tokens by default, which cuts off dictation after a few
+        # minutes. Budget 10 tokens per second, above fast speech in any supported language.
+        self.asr_model.max_new_tokens = max(512, int(dur_s * 10) + 256)
 
         def _qwen_gen():
             with torch.no_grad():
@@ -5534,12 +5629,13 @@ class VoiceInputApp:
 
     def start_audio_stream(self):
         try:
-            # Diagnostic: Log input device. sounddevice binds InputStream to whatever is the
+            # sounddevice binds InputStream to whatever is the
             # default device *right now*; it will not follow later default-device changes, so
             # remember the name here for the watchdog (_check_input_device_changed) to compare against.
+            self._input_device_name = _windows_default_input_name()
+            # Diagnostic: Log input device.
             try:
                 device_info = sd.query_devices(kind='input')
-                self._input_device_name = device_info.get('name')
                 log_print(f"Audio Diagnostic - Using Default Input: {device_info.get('name')} (Channels: {device_info.get('max_input_channels')})")
             except Exception as de:
                 log_print(f"Audio Diagnostic - Could not query input device: {de}")
@@ -5570,6 +5666,12 @@ class VoiceInputApp:
         finally:
             self.stream = None
             self.mic_active = False
+        try:
+            # PortAudio only re-reads the device list and the default device when restarted.
+            sd._terminate()
+            sd._initialize()
+        except Exception as e:
+            log_print(f"Could not refresh the audio device list: {e}")
         self.start_audio_stream()
 
     def _check_input_device_changed(self):
@@ -5582,12 +5684,12 @@ class VoiceInputApp:
         """
         if not self.mic_active or self.stream is None or self.is_listening:
             return
-        try:
-            device_info = sd.query_devices(kind='input')
-            current_name = device_info.get('name')
-        except Exception:
+        current_name = _windows_default_input_name()
+        if current_name is None:
             return
-        if self._input_device_name is not None and current_name != self._input_device_name:
+        if self._input_device_name is None:
+            self._input_device_name = current_name
+        elif current_name != self._input_device_name:
             log_print(
                 f"Default microphone changed ({self._input_device_name!r} -> {current_name!r}); "
                 "restarting audio stream to follow it."

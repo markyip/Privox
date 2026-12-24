@@ -180,7 +180,7 @@ qwen-asr = "*"
 zhconv = "*"
 
 # Qwen3-ASR via transcribe.cpp (src/transcribe_cpp_asr.py). Pure-Python binding; the CUDA
-# library comes from scripts/build_transcribe_cpp.cmd (bin/transcribe-cuda/transcribe.dll).
+# library comes from scripts/setup_transcribe_cpp.py (bin/transcribe-cuda/transcribe.dll).
 # Must match the native build version.
 transcribe-cpp = "==0.6.0"
 

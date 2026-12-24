@@ -90,6 +90,12 @@ if os.path.exists('dist'):
         time.sleep(1.0)
         shutil.rmtree('dist', ignore_errors=True)
 
+# The installer runs a pinned Pixi (PIXI_RELEASE_TAG in src/bootstrap.py). A newer Pixi can rewrite
+# pixi.lock with a renamed platform; the pinned one then installs an EMPTY environment and reports success.
+with open('pixi.lock', encoding='utf-8') as _lock:
+    if '\n- name: win-64\n' not in _lock.read(4096):
+        sys.exit("pixi.lock was rewritten by a newer Pixi. Restore it from git before building.")
+
 print("Starting PyInstaller Build...")
 
 _pyinstaller_argv = [

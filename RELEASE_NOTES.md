@@ -17,6 +17,7 @@ Includes everything in the v1.6 test build below.
 - Settings saved while closing the window, or while models load, take effect at once.
 - The Concise tone no longer tells the model not to shorten the text.
 - Custom instructions stay empty after you clear them.
+- Privox no longer stops with "min() iterable argument is empty" when Windows shows it no NVIDIA GPU.
 
 ---
 

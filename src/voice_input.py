@@ -1016,7 +1016,11 @@ try:
         log_print(f"Torch Path: {getattr(torch, '__file__', 'Unknown')}")
         log_print(f"CUDA Available: {torch.cuda.is_available()}")
         log_print(f"CUDA Version: {torch.version.cuda}")
-        log_print(f"CuDNN Version: {torch.backends.cudnn.version()}")
+        try:
+            log_print(f"CuDNN Version: {torch.backends.cudnn.version()}")
+        except Exception as _cudnn_err:
+            # Raises when no GPU is visible to a CUDA build; a log line must not stop startup.
+            log_print(f"CuDNN Version: unavailable ({_cudnn_err})")
         if torch.cuda.is_available():
             log_print(f"Current Device: {torch.cuda.get_device_name(0)}")
         else:

@@ -1,7 +1,7 @@
+import glob
 import os
 import site
 import shutil
-import subprocess
 import sys
 import time
 
@@ -44,41 +44,17 @@ def _collect_zhconv_pyinstaller_args():
     return ["--hidden-import=zhconv"]
 
 
-def _terminate_running_privox():
-    """Terminate running Privox-related processes that may lock dist/Privox.exe."""
-    try:
-        # Kill packaged executable if running.
-        subprocess.run(
-            ["taskkill", "/F", "/IM", "Privox.exe"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except Exception:
-        pass
+def _require_dist_not_running():
+    """Stop with a message if dist/Privox.exe is running. Other Privox copies are left alone."""
+    exe = os.path.join("dist", "Privox.exe")
+    if os.path.exists(exe):
+        try:
+            os.remove(exe)
+        except PermissionError:
+            sys.exit(f"{os.path.abspath(exe)} is in use. Close it, then build again.")
 
-    # Also stop python/pythonw instances running project entrypoints.
-    kill_cmd = (
-        r"Get-CimInstance Win32_Process -Filter ""Name = 'python.exe' OR Name = 'pythonw.exe'"" "
-        r"| Where-Object { $_.CommandLine -match 'voice_input\.py' -or $_.CommandLine -match 'bootstrap\.py' -or $_.CommandLine -match 'gui_settings\.py' } "
-        r"| ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
-    )
-    try:
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command", kill_cmd],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except Exception:
-        pass
 
-    time.sleep(1.0)
-
-# Ensure old processes are not locking output files.
-_terminate_running_privox()
+_require_dist_not_running()
 
 # Clean previous builds
 if os.path.exists('build'):
@@ -155,12 +131,21 @@ _pyinstaller_argv = [
 if os.path.isdir("scripts"):
     _pyinstaller_argv.append("--add-data=scripts;scripts")
 
-# Optional: vendor a CUDA-built llama_cpp_python-*.whl so end users skip source compiles.
-if os.path.isdir("wheels"):
-    whl_count = sum(1 for n in os.listdir("wheels") if n.endswith(".whl"))
-    if whl_count:
-        print(f"PyInstaller: embedding {whl_count} file(s) from wheels/ (llama-cpp runtime source for first-run install).")
-    _pyinstaller_argv.append("--add-data=wheels;wheels")
+# The installer tries every bundled wheel, newest first, so embed only the tested version.
+_LLAMA_WHEELS = glob.glob("wheels/llama_cpp_python-0.3.20-*.whl")
+_TRANSCRIBE_DLL = "bin/transcribe-cuda/transcribe.dll"
+if not _LLAMA_WHEELS:
+    print("WARNING: no llama_cpp_python 0.3.20 wheel in wheels/; new installs will look for one online.", file=sys.stderr)
+for _whl in _LLAMA_WHEELS:
+    _pyinstaller_argv.append(f"--add-data={_whl};wheels")
+if os.path.isfile(_TRANSCRIBE_DLL):
+    _pyinstaller_argv.append("--add-data=bin/transcribe-cuda;bin/transcribe-cuda")
+else:
+    print(
+        "WARNING: bin/transcribe-cuda/transcribe.dll is missing; new installs will use the slower PyTorch "
+        "speech engine. Build it with: pixi run --frozen setup-transcribe-cpp --skip-download",
+        file=sys.stderr,
+    )
 
 _pyinstaller_argv.extend(_collect_zhconv_pyinstaller_args())
 

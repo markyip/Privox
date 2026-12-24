@@ -24,8 +24,16 @@ import logging
 import os
 import sys
 import threading
+import time
+import urllib.request
 
 import numpy as np
+
+GGUF_URLS = {
+    "qwen3-asr-1.7b": "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf",
+    "qwen3-asr-0.6b": "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf",
+    "qwen3-asr-1.7b-cantonese-hk": "https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK-GGUF/resolve/main/transcribe-cpp/Qwen3-ASR-1.7B-Cantonese-HK-transcribe-cpp-Q8_0.gguf",
+}
 
 _DLL_DIR_HANDLES = []  # keep add_dll_directory handles alive for the process lifetime
 _lib_lock = threading.Lock()
@@ -59,6 +67,42 @@ def find_gguf(base_dir: str, asr_name: str) -> str | None:
         if "q8_0" in os.path.basename(h).lower():
             return h
     return hits[0]
+
+
+def ensure_gguf(base_dir: str, asr_name: str, log=print, progress=None) -> str | None:
+    """Path of the GGUF for this speech model, downloading it if needed. None when it has none."""
+    have = find_gguf(base_dir, asr_name)
+    if have:
+        return have
+    url = GGUF_URLS.get(asr_name)
+    if not url:
+        return None
+    out = os.path.join(base_dir, "models", f"{asr_name}-gguf", url.rsplit("/", 1)[1])
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = out + ".part"  # find_gguf ignores this name, so a broken download is never loaded
+    log(f"Downloading {os.path.basename(out)} (about 2 GB for a 1.7B model)...")
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+            expected = int(r.headers.get("Content-Length") or 0)
+            got, last = 0, time.monotonic()
+            while chunk := r.read(8 * 1024 * 1024):
+                f.write(chunk)
+                got += len(chunk)
+                if progress and expected:
+                    progress(got / expected)
+                if time.monotonic() - last >= 5:
+                    last = time.monotonic()
+                    log(f"Speech engine model: {got / 2**20:.0f} of {expected / 2**20:.0f} MB")
+        if expected and got != expected:
+            raise OSError(f"download incomplete ({got} of {expected} bytes)")
+        with open(tmp, "rb") as f:
+            if f.read(4) != b"GGUF":
+                raise OSError("downloaded file is not a GGUF")
+        os.replace(tmp, out)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return out
 
 
 def binding_installed() -> bool:

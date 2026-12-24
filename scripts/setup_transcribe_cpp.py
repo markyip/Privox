@@ -25,16 +25,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 TAG = "v0.6.0"
 REPO = "https://github.com/handy-computer/transcribe.cpp.git"
-GGUFS = {
-    "qwen3-asr-1.7b": "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf",
-    "qwen3-asr-0.6b": "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf",
-    "qwen3-asr-1.7b-cantonese-hk": "https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK-GGUF/resolve/main/transcribe-cpp/Qwen3-ASR-1.7B-Cantonese-HK-transcribe-cpp-Q8_0.gguf",
-}
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from transcribe_cpp_asr import GGUF_URLS, ensure_gguf  # noqa: E402
 
 
 def find_vcvars() -> str | None:
@@ -129,6 +126,8 @@ def build(out_dir: str, cuda_arch: str) -> None:
             f.write(
                 f'cmake -B "{bld}" -S "{src}" -G Ninja -DCMAKE_BUILD_TYPE=Release '
                 "-DTRANSCRIBE_CUDA=ON -DTRANSCRIBE_BUILD_SHARED=ON "
+                # The installer ships this DLL to other PCs: do not tune it for this PC's CPU.
+                "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON "
                 "-DTRANSCRIBE_BUILD_TESTS=OFF -DTRANSCRIBE_BUILD_EXAMPLES=OFF "
                 f'-DCMAKE_CUDA_ARCHITECTURES="{cuda_arch}" -DCMAKE_CUDA_COMPILER="{cuda}\\bin\\nvcc.exe" '
                 '-DCMAKE_CUDA_FLAGS="-allow-unsupported-compiler" || exit /b 1\r\n'
@@ -143,39 +142,15 @@ def build(out_dir: str, cuda_arch: str) -> None:
             sys.exit("Build finished but transcribe.dll was not produced.")
         for d in dlls:
             shutil.copy2(d, out_dir)
+        shutil.copy2(os.path.join(src, "LICENSE"), os.path.join(out_dir, "LICENSE-transcribe.cpp.txt"))
         print(f"Installed {len(dlls)} DLLs into {out_dir}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def download(model: str) -> None:
-    url = GGUFS[model]
-    out_dir = os.path.join(ROOT, "models", f"{model}-gguf")
-    out = os.path.join(out_dir, url.rsplit("/", 1)[1])
-    if os.path.isfile(out) and os.path.getsize(out) > 100 * 1024 * 1024:
-        print(f"GGUF already present: {out}")
-        return
-    os.makedirs(out_dir, exist_ok=True)
-    tmp = out + ".part"
-    print(f"Downloading {url} ...")
-    with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
-        shutil.copyfileobj(r, f, length=8 * 1024 * 1024)
-        expected = int(r.headers.get("Content-Length") or 0)
-    if expected and os.path.getsize(tmp) != expected:
-        got = os.path.getsize(tmp)
-        os.remove(tmp)
-        sys.exit(f"Download incomplete ({got} of {expected} bytes). Run the command again.")
-    with open(tmp, "rb") as f:
-        if f.read(4) != b"GGUF":
-            os.remove(tmp)
-            sys.exit("Downloaded file is not a GGUF.")
-    os.replace(tmp, out)
-    print(f"Saved {out}")
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--model", choices=sorted(GGUFS), default="qwen3-asr-1.7b")
+    ap.add_argument("--model", choices=sorted(GGUF_URLS), default="qwen3-asr-1.7b")
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--skip-download", action="store_true")
     ap.add_argument("--cuda-arch", default="75;86;89", help='e.g. "89" for RTX 40xx only')
@@ -183,7 +158,7 @@ def main() -> None:
     if not a.skip_build:
         build(os.path.join(ROOT, "bin", "transcribe-cuda"), a.cuda_arch)
     if not a.skip_download:
-        download(a.model)
+        print(ensure_gguf(ROOT, a.model))
 
 
 if __name__ == "__main__":

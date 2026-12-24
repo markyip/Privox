@@ -935,8 +935,12 @@ def install_app_files(target_dir, log_cb):
         try:
             my_pid = os.getpid()
             # Precisely target Privox background processes instead of all python.exe
-            kill_cmd = r"Get-CimInstance Win32_Process -Filter \"Name = 'python.exe' OR Name = 'pythonw.exe'\" | Where-Object { $_.CommandLine -match 'voice_input\.py' -or $_.CommandLine -match 'gui_settings\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
-            subprocess.run(["powershell", "-Command", kill_cmd], creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=5)
+            kill_cmd = (
+                r"Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^pythonw?\.exe$' "
+                r"-and $_.CommandLine -match '(voice_input|privox_worker|gui_settings)\.py' } "
+                r"| ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+            )
+            subprocess.run(["powershell", "-Command", kill_cmd], creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=15)
             
             subprocess.run(["taskkill", "/F", "/IM", "Privox.exe", "/FI", f"PID ne {my_pid}"], creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=5)
             time.sleep(2.0)
@@ -953,7 +957,7 @@ def install_app_files(target_dir, log_cb):
                 shutil.copy2(src, os.path.join(target_dir, f))
 
         # Copy Assets & Models
-        for folder in ["models", "assets", "src", "scripts", "wheels"]:
+        for folder in ["models", "assets", "src", "scripts", "wheels", "bin"]:
             src = os.path.join(BUNDLE_DIR, folder)
             dst = os.path.join(target_dir, folder)
             if os.path.exists(src):

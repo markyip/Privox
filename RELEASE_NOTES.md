@@ -1,48 +1,39 @@
 # Privox Release Notes
 
-## v1.6.1 (Persona, Guardrail & Dictionary Fixes) - test build, not released
+## v1.6.1 (Faster Speech Recognition, Cantonese & Dictionary)
 
-Includes everything in the v1.6 test build below.
+**Release date:** 2026-12-24
 
-### Improved
-- The dictionary is now also used by speech recognition and the translate hotkey, and the refiner is told to use its spellings.
-- Short Chinese, Japanese and Korean sentences are refined instead of being skipped.
-- The Personal Buddy persona and the Aggressive tone can be chosen in Settings.
-
-### Fixed
-- Text after a line starting with "Additionally,", "Note:" or "I also" is no longer deleted.
-- Paragraph breaks and list indentation are kept.
-- Good results starting with "Here is", "Here's" or "I can" are no longer discarded.
-- Dictated questions and requests are written down, not answered or carried out.
-- Settings saved while closing the window, or while models load, take effect at once.
-- The Concise tone no longer tells the model not to shorten the text.
-- Custom instructions stay empty after you clear them.
-- Privox no longer stops with "min() iterable argument is empty" when Windows shows it no NVIDIA GPU.
-
----
-
-## v1.6 (Faster Speech Recognition & Cantonese) - test build, not released
+Changes since v1.5. There was no public v1.6.
 
 ### New
-- **transcribe.cpp speech engine**: Qwen-ASR runs through transcribe.cpp (CUDA) when it is set up with `pixi run setup-transcribe-cpp`; otherwise PyTorch is used as before. `PRIVOX_ASR_ENGINE=torch` forces PyTorch.
-- **Qwen-ASR v3 1.7B Cantonese (HK)**: new speech model choice in Settings for Hong Kong Cantonese and mixed Cantonese + English. Recordings without speech are skipped for this model.
-- **Translate hotkey**: optional second hotkey for Chinese to English and English to Chinese. It can share its main key with the recording hotkey (for example F8 and Ctrl+F8).
+- **Faster speech engine**: with an NVIDIA card, Qwen-ASR now runs through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). On an RTX 4070 it was 3 to 6 times faster than PyTorch and used about 2.4 GB of VRAM instead of 4.7 GB. The installer includes it. If it can't load, Privox uses PyTorch as before.
+- **Qwen-ASR v3 1.7B Cantonese (HK)**: a speech model for Hong Kong Cantonese and mixed Cantonese and English. Recordings without speech are skipped for this model.
+- **Translate hotkey**: an optional second hotkey that turns Chinese into English and English into Chinese. It can share its main key with the recording hotkey, for example F8 and Ctrl+F8.
+- **Personal Buddy** persona and **Aggressive** tone in Settings.
 
 ### Improved
-- Refiner fixes for Gemma 4 (chat format, full GPU offload, single-batch prompt), and runaway output stops early.
-- Idle VRAM is released fully, and the speech model wakes from system RAM (in-process mode).
+- The dictionary is now used by speech recognition and the translate hotkey as well as the refiner.
+- Short Chinese, Japanese and Korean sentences are refined instead of skipped.
+- The refiner uses Gemma 4's own chat format and runs fully on the GPU where it fits, so it returns unpolished text far less often. Runaway output stops early.
+- Idle VRAM is released fully.
 - The packaged app runs its models in a separate worker process by default (`PRIVOX_WORKER_ISOLATION=0` turns this off).
 
 ### Fixed
-- Long recordings no longer lose their ending at 512 output tokens.
-- A refiner that fails to load is only downloaded again when the file is shown to be corrupt.
-- Text decoded before transcribe.cpp stops early is kept.
-- Sentences and translations starting with phrases such as "Let me" or "I can" are no longer discarded.
-- Privox follows a change of the default Windows microphone.
-- Removing a repeated sentence keeps line breaks.
-- Settings can no longer be wiped when the app and its worker save at the same moment.
-- If the refiner drops nearly all the Chinese or English from a mixed dictation, the original text is pasted instead.
-- Waking from idle no longer moves a split speech model fully onto a small GPU.
+- **Lost text**: long recordings no longer lose their ending, and lines starting with "Additionally,", "Note:" or "I also" are no longer deleted.
+- **Layout**: paragraph breaks and list indentation are kept, and a spoken "new paragraph" starts one.
+- **Questions**: dictated questions and requests are written down, not answered or carried out.
+- **Discarded results**: good text starting with "Here is", "Let me" or "I can" is no longer thrown away.
+- **Mixed dictation**: if the refiner drops nearly all the Chinese or English, the original text is pasted instead.
+- **Settings**: changes saved while closing the window or while models load take effect at once, cleared custom instructions stay empty, and settings can't be wiped when two Privox processes save together.
+- **Concise tone**: it no longer also tells the model not to shorten the text.
+- **Microphone**: Privox follows a change of the default Windows microphone.
+- **Model files**: a refiner that fails to load is only downloaded again when the file is corrupt.
+- **Startup**: Privox no longer stops with "min() iterable argument is empty" when no NVIDIA GPU is visible.
+
+### Known limits
+- Recordings of several minutes are transcribed less accurately in one go than in shorter pieces.
+- The standard Qwen model can miss speech when one recording switches between Cantonese and English. The Cantonese (HK) model handled this better in our tests.
 
 ---
 

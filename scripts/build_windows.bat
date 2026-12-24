@@ -20,15 +20,15 @@ echo Repo: %CD%
 echo.
 
 echo Syncing Pixi environment ^(ensures PyInstaller and deps are on disk^)...
-pixi install
+pixi install --frozen
 if errorlevel 1 (
     echo ERROR: pixi install failed.
     exit /b 1
 )
 
-pixi run python -c "import PyInstaller" 2>nul
+pixi run --frozen python -c "import PyInstaller" 2>nul
 if errorlevel 1 (
-    echo ERROR: PyInstaller is not importable in the Pixi env. Try: pixi clean -e default ^&^& pixi install
+    echo ERROR: PyInstaller is not importable in the Pixi env. Try: pixi clean -e default ^&^& pixi install --frozen
     exit /b 1
 )
 
@@ -37,7 +37,7 @@ if exist "src\__pycache__" rmdir /s /q "src\__pycache__"
 if exist "__pycache__" rmdir /s /q "__pycache__"
 
 echo Regenerating tray icon assets...
-pixi run python -s -E scripts\generate_icon.py
+pixi run --frozen python -s -E scripts\generate_icon.py
 if errorlevel 1 (
     echo ERROR: generate_icon.py failed.
     exit /b 1
@@ -45,7 +45,7 @@ if errorlevel 1 (
 
 echo.
 echo Running PyInstaller ^(bundles llama_cpp/lib DLLs from current Pixi env if importable^)...
-pixi run python -s -E build_app.py
+pixi run --frozen python -s -E build_app.py
 if errorlevel 1 (
     echo ERROR: build_app.py failed.
     exit /b 1

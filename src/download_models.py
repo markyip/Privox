@@ -1643,8 +1643,23 @@ def main(log_callback=None, progress_callback=None):
         log_local,
         progress_callback=progress_callback,
         progress_base=65,
-        progress_span=35,
+        progress_span=25,
     )
+
+    if asr_backend == "qwen_asr" and has_gpu:
+        # The faster engine is optional: without it Privox runs the PyTorch weights above.
+        import transcribe_cpp_asr
+
+        if transcribe_cpp_asr.find_library(target_base_dir):
+            try:
+                transcribe_cpp_asr.ensure_gguf(
+                    target_base_dir,
+                    whisper_model_name,
+                    log_local,
+                    lambda done: emit_progress(90 + int(done * 9), f"Speech engine model: {done:.0%}"),
+                )
+            except Exception as e:
+                log_local(f"Faster speech engine model not downloaded ({e}); using PyTorch for speech recognition.")
 
 
 

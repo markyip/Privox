@@ -8,7 +8,7 @@ Bundled llama-cpp-python (optional, for Windows installers)
 2. Copy the .whl file into this folder before running:
    pixi run build
 
-3. PyInstaller embeds wheels/; the installer copies it next to Privox.exe. During first-run
+3. PyInstaller embeds only the tested 0.3.20 wheel; the installer copies it next to Privox.exe. During first-run
    model setup, pip installs this wheel into the Pixi env before PyPI / source fallbacks.
 
 *.whl files are gitignored by default (large binaries). CI or release builds should copy

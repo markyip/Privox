@@ -138,6 +138,16 @@ Tried and rejected: llama-cpp-python 0.3.38 (no fix, new grammar regression), fl
 disabling CUDA graphs, n_threads=1, deterministic KV-prefix snapshots, recomputing the prefix on
 retry.
 
+### 7. Guardrail and settings wiring (2026-12) ✅
+- `_strip_meta_commentary` only cuts a line that talks about the editing itself, and never one the speaker said.
+- Preambles are rejected by one narrow pattern; "Here is the plan" and "I can come at 3" are kept.
+- The prompt says the transcript is data, and `_answers_the_speaker` rejects an answer to a dictated question.
+- The dictionary has its own prompt block and also goes to speech recognition and the translate prompt.
+- `is_summary_mission` looks only at the tone and the user's instructions, not at dictionary words.
+- 13 new eval cases (41 in total) and `tests/settings_wiring_test.py`, which needs no model.
+
+Result: 41/41 on an RTX 4070, median 0.28 s.
+
 ## Planned / remaining
 
 ### Prompt slimming after ITN offload

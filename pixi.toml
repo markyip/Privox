@@ -141,7 +141,7 @@ pywin32 = "*"
 
 [pypi-dependencies]
 
-# setuptools on PyPI (not conda): Pixi+conda-forge noarch setuptools left no setuptools/pkg_resources on disk here; webrtcvad needs pkg_resources.
+# setuptools on PyPI (not conda): Pixi+conda-forge noarch setuptools left no setuptools/pkg_resources on disk here.
 
 setuptools = ">=69.5.1"
 
@@ -169,7 +169,7 @@ faster-whisper = "*"
 
 librosa = ">=0.10.0"
 
-webrtcvad = "*"
+webrtcvad-wheels = "*"  # same `webrtcvad` module, but prebuilt: plain webrtcvad needs Visual Studio on the user's PC
 
 scipy = "*"
 

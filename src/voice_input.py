@@ -4140,6 +4140,15 @@ class VoiceInputApp:
         # 2. Check standard 'models/' directory for repo-based models (Offline Support)
         models_dir = os.path.join(BASE_DIR, "models")
         if model_type == "asr" and whisper_model:
+            if model_data.get("backend") == "qwen_asr":
+                # A transcribe.cpp GGUF is enough to run; the PyTorch weights may not be there.
+                try:
+                    import transcribe_cpp_asr
+
+                    if transcribe_cpp_asr.resolve(BASE_DIR, whisper_model):
+                        return True
+                except Exception:
+                    pass
             target = os.path.join(models_dir, f"whisper-{whisper_model}")
             if os.path.isdir(target):
                 if model_data.get("backend") == "qwen_asr_onnx":

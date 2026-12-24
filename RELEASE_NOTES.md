@@ -19,6 +19,8 @@
 - Sentences and translations starting with phrases such as "Let me" or "I can" are no longer discarded.
 - Privox follows a change of the default Windows microphone.
 - Removing a repeated sentence keeps line breaks.
+- Settings can no longer be wiped when the app and its worker save at the same moment.
+- If the refiner drops nearly all the Chinese or English from a mixed dictation, the original text is pasted instead.
 - Waking from idle no longer moves a split speech model fully onto a small GPU.
 
 ---

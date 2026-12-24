@@ -159,6 +159,7 @@ for _msg in (
     warnings.filterwarnings("ignore", message=_msg, category=UserWarning)
 from datetime import datetime, timedelta
 import models_config
+import prefs_store
 from speech_gate import SpeechGate
 import privox_ipc
 from huggingface_hub import HfApi
@@ -2306,6 +2307,20 @@ class GrammarChecker:
         re.IGNORECASE,
     )
 
+    def _lost_a_language(self, original: str, refined: str) -> bool:
+        """True when a Chinese + English transcript kept under a third of either language."""
+        instructions = self.custom_prompts.get(f"{self.character}|{self.tone}") or ""
+        if re.search(r"translat|[譯译]", instructions, re.IGNORECASE):
+            return False  # the user asked for a translation
+        latin, han = r"[A-Za-z][A-Za-z']+", r"[\u4e00-\u9fff]"
+        latin_n, han_n = len(re.findall(latin, original)), len(re.findall(han, original))
+        if latin_n < 8 or han_n < 8:
+            return False
+        return (
+            len(re.findall(latin, refined)) * 3 < latin_n
+            or len(re.findall(han, refined)) * 3 < han_n
+        )
+
     def _validate_output(self, original, refined, translated=False):
         """Post-generation hallucination check. Returns original if output looks fabricated."""
         if not refined:
@@ -2343,6 +2358,12 @@ class GrammarChecker:
                 if refined_lower.startswith(prefix) and prefix.rstrip(",!") not in original_lower:
                     log_transcription(f" [Hallucination Guard] Assistant preamble detected: '{prefix}'. Returning original.")
                     return original
+
+        # Check 3a: Dropped language. The refiner never translates, so when a mixed dictation loses
+        # nearly all of its Chinese or its English, whole sentences are missing.
+        if not translated and self._lost_a_language(original, refined):
+            log_transcription(" [Hallucination Guard] Refined text dropped one language. Returning original.")
+            return original
 
         # Check 3b: Japanese language-switch guard. Japanese input virtually always
         # contains kana; if the input had kana but the "refined" text has CJK and no
@@ -3706,17 +3727,11 @@ class VoiceInputApp:
         prefs_path = os.path.join(BASE_DIR, ".user_prefs.json")
         try:
             with self._usage_write_lock:
-                prefs = (
-                    _safe_json_load(prefs_path, ".user_prefs.json")
-                    if os.path.exists(prefs_path)
-                    else {}
-                )
-                if not isinstance(prefs, dict):
-                    prefs = {}
-                updater(prefs)
-                models_config.scrub_obsolete_user_pref_keys(prefs)
-                with open(prefs_path, "w", encoding="utf-8") as f:
-                    json.dump(prefs, f, indent=4)
+                def _apply(prefs):
+                    updater(prefs)
+                    models_config.scrub_obsolete_user_pref_keys(prefs)
+
+                prefs_store.update(prefs_path, _apply)
         except Exception as e:
             log_print(f"Error updating user prefs: {e}")
 

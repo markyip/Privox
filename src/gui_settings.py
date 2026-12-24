@@ -22,6 +22,7 @@ import atexit
 import copy
 import json
 import models_config
+import prefs_store
 from PySide6.QtGui import QColor, QFont, QIcon
 from PySide6.QtCore import Qt, QObject, QThread, Signal, Slot, QTimer
 from PySide6.QtWidgets import (
@@ -648,8 +649,7 @@ class SettingsGUI(QMainWindow):
             with open(self.prefs_path, "r", encoding="utf-8") as f:
                 self.prefs = json.load(f)
             if self.prefs and models_config.scrub_obsolete_user_pref_keys(self.prefs):
-                with open(self.prefs_path, "w", encoding="utf-8") as f:
-                    json.dump(self.prefs, f, indent=4)
+                prefs_store.save_settings(self.prefs_path, self.prefs)
 
         # Unified state
         self.config = {**self.tech_config, **self.prefs}
@@ -1953,8 +1953,7 @@ class SettingsGUI(QMainWindow):
 
         models_config.scrub_obsolete_user_pref_keys(self.prefs)
         # Save files
-        with open(self.prefs_path, "w", encoding="utf-8") as f:
-            json.dump(self.prefs, f, indent=4)
+        prefs_store.save_settings(self.prefs_path, self.prefs)
         
         print(f"DEBUG: Saved Prefs. Hotkey: {self.prefs.get('hotkey')}, Path: {self.prefs_path}")
         
@@ -2010,8 +2009,7 @@ class SettingsGUI(QMainWindow):
                 self.prefs["current_refiner"] = old_llm
                 self.asr_combo.setCurrentText(old_asr)
                 self.llm_combo.setCurrentText(old_llm)
-                with open(self.prefs_path, "w", encoding="utf-8") as f:
-                    json.dump(self.prefs, f, indent=4)
+                prefs_store.save_settings(self.prefs_path, self.prefs)
                 self.is_dirty = False
                 self._refresh_saved_snapshot()
                 self._refresh_status_bar()
@@ -2447,8 +2445,7 @@ class SettingsGUI(QMainWindow):
                 try:
                     self.prefs["whisper_model"] = old_asr
                     self.prefs["current_refiner"] = old_llm
-                    with open(self.prefs_path, "w", encoding="utf-8") as f:
-                        json.dump(self.prefs, f, indent=4)
+                    prefs_store.save_settings(self.prefs_path, self.prefs)
                     # SYNC UI after restoration
                     self.load_initial_state()
                 except: pass

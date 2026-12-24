@@ -99,7 +99,7 @@ task.md
 
 
 # User Prefs
-.user_prefs.json
+.user_prefs.json*
 
 # CUDA llama-cpp-python wheel vendored for installer (copy before build; use Git LFS if you commit it)
 wheels/*.whl

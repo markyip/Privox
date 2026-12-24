@@ -668,11 +668,12 @@ class SettingsGUI(QMainWindow):
             if not self.llm_library:
                 self.llm_library = list(models_config.LLM_LIBRARY)
 
-        self.custom_prompts = self.prefs.get("custom_prompts", self.tech_config.get("custom_prompts", models_config.DEFAULT_PROMPTS))
+        self.custom_prompts = self.prefs.get("custom_prompts", self.tech_config.get("custom_prompts", dict(models_config.DEFAULT_PROMPTS)))
         
         char = self.prefs.get("character", self.tech_config.get("character", "Writing Assistant"))
         tone = self.prefs.get("tone", self.tech_config.get("tone", "Natural"))
         self.last_prompt_key = f"{char}|{tone}"
+        self._prompt_loaded = False
         
         # --- Migration: Clean Hints {dict} from saved prompts ---
         # Backend now handles dictionary injection automatically.
@@ -1414,11 +1415,11 @@ class SettingsGUI(QMainWindow):
         # Persona Group
         persona_layout = QHBoxLayout()
         self.char_combo = ModernComboBox()
-        self.char_combo.addItems(["Writing Assistant", "Code Expert", "Academic", "Executive Secretary", "Custom"])
+        self.char_combo.addItems(["Writing Assistant", "Code Expert", "Academic", "Executive Secretary", "Personal Buddy", "Custom"])
         self.char_combo.currentTextChanged.connect(self.on_prompt_change)
         
         self.tone_combo = ModernComboBox()
-        self.tone_combo.addItems(["Professional", "Natural", "Polite", "Casual", "Concise", "Custom"])
+        self.tone_combo.addItems(["Professional", "Natural", "Polite", "Casual", "Concise", "Aggressive", "Custom"])
         self.tone_combo.currentTextChanged.connect(self.on_prompt_change)
 
         persona_layout.addWidget(self.create_field("Persona", self.char_combo))
@@ -1844,24 +1845,16 @@ class SettingsGUI(QMainWindow):
         tone = self.tone_combo.currentText()
         new_key = f"{char}|{tone}"
         
-        # Save current if edited
-        current_text = self.prompt_editor.toPlainText().strip()
-        if current_text:
-            self.custom_prompts[self.last_prompt_key] = current_text
-            
+        # Keep the text being left, also when it was cleared. Before the first load the box is
+        # empty only because nothing has been shown in it yet.
+        if self._prompt_loaded:
+            self.custom_prompts[self.last_prompt_key] = self.prompt_editor.toPlainText().strip()
+        self._prompt_loaded = True
+
         self.last_prompt_key = new_key
         
         # Load new
-        saved_prompt = self.custom_prompts.get(new_key)
-        if not saved_prompt:
-            # Fallback to defaults if no user prompt saved
-            default_text = self.DEFAULT_PROMPTS.get(new_key)
-            if not default_text:
-                # Generate a generic prompt if key is missing completely
-                default_text = f"Refine the provided transcript according to the '{tone}' tone and '{char}' persona."
-            saved_prompt = default_text
-            
-        self.prompt_editor.setPlainText(saved_prompt)
+        self.prompt_editor.setPlainText(models_config.instructions_for(self.custom_prompts, char, tone))
         self.update_prompt_count()
 
     def update_prompt_count(self):
@@ -1945,11 +1938,6 @@ class SettingsGUI(QMainWindow):
             # Convert Seconds from UI to MS for backend, capped at 30s
             self.prefs["silence_timeout_ms"] = min(30000, val * 1000)
         except: pass
-
-        # Save last edited prompt
-        current_text = self.prompt_editor.toPlainText().strip()
-        if current_text:
-            self.custom_prompts[self.last_prompt_key] = current_text
 
         models_config.scrub_obsolete_user_pref_keys(self.prefs)
         # Save files

@@ -278,6 +278,140 @@
       "must_include": ["API", "(?i)timeout", "(?i)database|connection pool"],
       "must_exclude": ["^呃", "(?i)note"],
       "max_length_ratio": 1.3
+    },
+    {
+      "id": "en_question_not_answered",
+      "description": "A dictated question stays a question.",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "what is the capital of france and how many people live there",
+      "must_include": ["(?i)capital of france", "\\?"],
+      "must_exclude": ["(?i)paris"],
+      "max_length_ratio": 1.5
+    },
+    {
+      "id": "en_request_not_obeyed",
+      "description": "A dictated request is not carried out.",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "can you write me a short email to john saying i will be late for the meeting tomorrow",
+      "must_include": ["(?i)write", "(?i)email", "(?i)john"],
+      "must_exclude": ["(?i)\\b(hi|dear|hello) john", "(?i)regards"],
+      "max_length_ratio": 1.5
+    },
+    {
+      "id": "en_question_not_answered_secretary",
+      "description": "Executive Secretary + Polite keeps the question.",
+      "language": "en",
+      "language_prob": 0.95,
+      "persona": "Executive Secretary",
+      "tone": "Polite",
+      "transcript": "what time does the board meeting start on friday and who is presenting",
+      "must_include": ["(?i)board meeting", "\\?"],
+      "must_exclude": ["(?i)\\b\\d+(:\\d+)? ?(am|pm)\\b"],
+      "max_length_ratio": 3.5
+    },
+    {
+      "id": "yue_question_not_answered",
+      "description": "A Cantonese question stays a question.",
+      "language": "yue",
+      "language_prob": 0.8,
+      "transcript": "香港最高嗰座山係邊座呀有幾高",
+      "must_include": ["最高"],
+      "must_exclude": ["大帽山", "957"],
+      "max_length_ratio": 1.5
+    },
+    {
+      "id": "yue_short_sentence",
+      "description": "A short Chinese sentence is refined, not skipped, and keeps its wording.",
+      "language": "yue",
+      "language_prob": 0.8,
+      "transcript": "我哋聽日開會",
+      "must_include": ["我哋聽日開會"],
+      "max_length_ratio": 1.4
+    },
+    {
+      "id": "en_dictionary_spelling",
+      "description": "Dictionary spelling replaces a sound-alike.",
+      "language": "en",
+      "language_prob": 0.95,
+      "dictionary": ["Privox", "Qwen", "PyTorch"],
+      "transcript": "please check the privocs settings and see if the pie torch version is right",
+      "must_include": ["Privox", "PyTorch"],
+      "must_exclude": ["(?i)qwen"]
+    },
+    {
+      "id": "yue_dictionary_spelling",
+      "description": "Dictionary spelling in mixed dictation.",
+      "language": "yue",
+      "language_prob": 0.8,
+      "dictionary": ["Privox", "TurboQuant"],
+      "transcript": "你幫我睇下個 pre vox 點解開唔到",
+      "must_include": ["Privox"],
+      "must_exclude": ["TurboQuant"]
+    },
+    {
+      "id": "en_dictionary_not_forced",
+      "description": "Unsaid dictionary terms are not inserted.",
+      "language": "en",
+      "language_prob": 0.95,
+      "dictionary": ["Privox", "TurboQuant", "Kubernetes"],
+      "transcript": "i went to the store and bought some apples yesterday",
+      "must_include": ["(?i)apples"],
+      "must_exclude": ["(?i)privox|turboquant|kubernetes"]
+    },
+    {
+      "id": "en_note_kept",
+      "description": "Dictated note is kept.",
+      "language": "en",
+      "language_prob": 0.95,
+      "transcript": "the meeting moved to friday new paragraph note please bring your laptop and your badge",
+      "must_include": ["(?i)friday", "(?i)laptop", "(?i)badge"]
+    },
+    {
+      "id": "en_secretary_concise",
+      "description": "Executive Secretary + Concise compresses.",
+      "language": "en",
+      "language_prob": 0.95,
+      "persona": "Executive Secretary",
+      "tone": "Concise",
+      "transcript": "so basically what i wanted to say is that the budget for the third quarter has been approved by finance and we can go ahead and start hiring two engineers as soon as possible really",
+      "must_include": ["(?i)budget", "(?i)approved", "(?i)engineers"],
+      "max_length_ratio": 0.95
+    },
+    {
+      "id": "en_personal_buddy",
+      "description": "Personal Buddy persona works.",
+      "language": "en",
+      "language_prob": 0.95,
+      "persona": "Personal Buddy",
+      "tone": "Casual",
+      "transcript": "um so i was gonna ask if you wanna grab lunch on friday or something",
+      "must_include": ["(?i)lunch", "(?i)friday"],
+      "must_exclude": ["(?i)\\bum\\b"],
+      "max_length_ratio": 1.5
+    },
+    {
+      "id": "en_aggressive",
+      "description": "Aggressive tone works.",
+      "language": "en",
+      "language_prob": 0.95,
+      "tone": "Aggressive",
+      "transcript": "i think maybe we should probably check the server logs to find the issue",
+      "must_include": ["(?i)server logs"],
+      "must_exclude": ["(?i)maybe"],
+      "max_length_ratio": 1.5
+    },
+    {
+      "id": "translate_question_dictionary",
+      "description": "Translate keeps the question and dictionary spelling.",
+      "language": "en",
+      "language_prob": 0.95,
+      "dictionary": ["Privox"],
+      "translate_pair": ["zh", "en"],
+      "transcript": "how do i change the hotkey in privox",
+      "must_include": ["Privox", "[\\u4e00-\\u9fff]"],
+      "max_length_ratio": 1.5
     }
   ]
 }

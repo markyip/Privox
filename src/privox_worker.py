@@ -57,6 +57,7 @@ class InferenceWorker:
         self._load_thread = None
         self._load_thread_lock = threading.Lock()
         self._prebuild_done = threading.Event()
+        self._reload_pending = False  # settings saved while the engine was still being built
 
     # --- model lifecycle -------------------------------------------------
     def _build_app(self):
@@ -67,6 +68,9 @@ class InferenceWorker:
             import voice_input
 
             self.app = voice_input.VoiceInputApp()
+            if self._reload_pending:
+                self._reload_pending = False
+                self.app.load_config()
             self._prebuild_done.set()
         return self.app
 
@@ -159,13 +163,11 @@ class InferenceWorker:
     def _handle_reload(self) -> dict:
         try:
             asr_reload = False
+            self._reload_pending = self.app is None
             if self.app is not None and hasattr(self.app, "load_config"):
                 self.app.load_config()
                 if hasattr(self.app, "_reload_asr_if_preset_changed"):
                     asr_reload = bool(self.app._reload_asr_if_preset_changed())
-                # Refiner persona/dictionary live on the grammar checker; refresh them.
-                if hasattr(self.app, "_sync_refiner_from_config"):
-                    self.app._sync_refiner_from_config()
             if asr_reload:
                 self._ready = False
                 self._load_error = ""

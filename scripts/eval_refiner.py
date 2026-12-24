@@ -164,6 +164,7 @@ def run_eval(args) -> str:
         checker.custom_prompts = dict(models_config.DEFAULT_PROMPTS)
         if case.get("custom_prompt"):
             checker.custom_prompts[f"{checker.character}|{checker.tone}"] = case["custom_prompt"]
+        checker.custom_dictionary = list(case.get("dictionary", []))
         checker.use_simplified_chinese_output = bool(case.get("simplified_zh", False))
 
         latencies, output = [], ""
@@ -173,6 +174,7 @@ def run_eval(args) -> str:
                 case["transcript"],
                 language=case.get("language"),
                 language_prob=float(case.get("language_prob", 0.9)),
+                translate_pair=case.get("translate_pair"),
             )
             latencies.append(time.perf_counter() - t0)
 

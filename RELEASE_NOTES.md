@@ -1,5 +1,25 @@
 # Privox Release Notes
 
+## v1.6.1 (Persona, Guardrail & Dictionary Fixes) - test build, not released
+
+Includes everything in the v1.6 test build below.
+
+### Improved
+- The dictionary is now also used by speech recognition and the translate hotkey, and the refiner is told to use its spellings.
+- Short Chinese, Japanese and Korean sentences are refined instead of being skipped.
+- The Personal Buddy persona and the Aggressive tone can be chosen in Settings.
+
+### Fixed
+- Text after a line starting with "Additionally,", "Note:" or "I also" is no longer deleted.
+- Paragraph breaks and list indentation are kept.
+- Good results starting with "Here is", "Here's" or "I can" are no longer discarded.
+- Dictated questions and requests are written down, not answered or carried out.
+- Settings saved while closing the window, or while models load, take effect at once.
+- The Concise tone no longer tells the model not to shorten the text.
+- Custom instructions stay empty after you clear them.
+
+---
+
 ## v1.6 (Faster Speech Recognition & Cantonese) - test build, not released
 
 ### New

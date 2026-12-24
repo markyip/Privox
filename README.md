@@ -231,7 +231,7 @@ Add domain-specific words (jargon, brand names, acronyms) that the AI should nev
 1. Open **Settings** → **Dictionary** tab.
 2. Type a word and press **Enter** or click **Add**.
 
-This is useful for names like `CUDA`, `PyTorch`, `Privox`, or any specialized terminology in your field.
+The dictionary is used by speech recognition, the refiner and the translate hotkey. This is useful for names like `CUDA`, `PyTorch`, `Privox`, or any specialized terminology in your field.
 
 ## 📄 A Note on Usage
 

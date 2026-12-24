@@ -366,7 +366,7 @@
       "language": "en",
       "language_prob": 0.95,
       "transcript": "the meeting moved to friday new paragraph note please bring your laptop and your badge",
-      "must_include": ["(?i)friday", "(?i)laptop", "(?i)badge"]
+      "must_include": ["(?i)friday", "(?i)laptop", "(?i)badge", "\\n\\W*(?i:note)"]
     },
     {
       "id": "en_secretary_concise",
